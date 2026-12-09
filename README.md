@@ -446,3 +446,5 @@ SOFTWARE.
 ### 贡献
 
 欢迎提交 Issue 和 Pull Request。提交代码即表示您同意您的贡献按 MIT License 授权。
+
+<!-- push-chain-check 2026-12-09 -->
