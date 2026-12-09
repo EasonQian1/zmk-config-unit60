@@ -81,7 +81,7 @@ CONFIG_ZMK_KSCAN_MATRIX_POLLING=y
 
 # === WS2812 RGB LED Widget (single LED, all status sharing) ===
 # Module: https://github.com/hitsmaxft/zmk-rgbled-widget (WS2812-enabled fork)
-# Status plan: 蓝=蓝牙 / 绿=正常态 / 红=警告充电 / 黄=FN层 / 白=Caps
+# Status plan: 蓝=蓝牙 / 绿=正常态 / 红=警告充电 / 白=FN层 / 黄=Caps
 CONFIG_RGBLED_WIDGET=y
 CONFIG_RGBLED_WIDGET_WS2812=y
 CONFIG_RGBLED_WIDGET_LED_COUNT=1
@@ -125,18 +125,19 @@ CONFIG_RGBLED_WIDGET_CONN_COLOR_BT2=4
 CONFIG_RGBLED_WIDGET_CONN_COLOR_BT3=4
 CONFIG_RGBLED_WIDGET_CONN_COLOR_BT4=4
 CONFIG_RGBLED_WIDGET_CONN_COLOR_BT_FALLBACK=4
-# Advertising/pairing duration: 30 seconds (breathing pulse)
-CONFIG_RGBLED_WIDGET_CONN_ADV_DURATION_MS=30000
-# Connected/disconnected indicator duration
-CONFIG_RGBLED_WIDGET_CONN_CONNECTED_DURATION_MS=3000
-CONFIG_RGBLED_WIDGET_CONN_DISCONNECTED_DURATION_MS=3000
+# Advertising/pairing duration: 20s = 1Hz blink x 20 times (blue)
+CONFIG_RGBLED_WIDGET_CONN_ADV_DURATION_MS=20000
+# Connected: solid blue for 5s; disconnected/waiting: 1Hz blink x 20 times (blue)
+CONFIG_RGBLED_WIDGET_CONN_CONNECTED_DURATION_MS=5000
+CONFIG_RGBLED_WIDGET_CONN_DISCONNECTED_DURATION_MS=20000
 
-# Layer colors: base=off, all FN layers=yellow (constant on while active)
+# Layer colors: base=off, all FN layers=white (constant on while active)
 CONFIG_RGBLED_WIDGET_SHOW_LAYER_COLORS=y
 CONFIG_RGBLED_WIDGET_LAYER_0_COLOR=0
-CONFIG_RGBLED_WIDGET_LAYER_1_COLOR=3
-CONFIG_RGBLED_WIDGET_LAYER_2_COLOR=3
-CONFIG_RGBLED_WIDGET_LAYER_3_COLOR=3
+CONFIG_RGBLED_WIDGET_LAYER_1_COLOR=7
+CONFIG_RGBLED_WIDGET_LAYER_2_COLOR=7
+CONFIG_RGBLED_WIDGET_LAYER_3_COLOR=7
 
-# Caps Lock indicator (default white)
+# Caps Lock indicator: yellow
 CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK=y
+CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR=3

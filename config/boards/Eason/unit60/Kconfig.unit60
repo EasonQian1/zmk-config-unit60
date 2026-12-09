@@ -317,6 +317,14 @@ config RGBLED_WIDGET_CAPSLOCK_LED_INDEX
     range 0 3
     default 0
 
+config RGBLED_WIDGET_CAPSLOCK_COLOR
+    int "Color index for Caps Lock indicator"
+    depends on RGBLED_WIDGET_SHOW_CAPSLOCK
+    range 0 7
+    default $(COLOR_CYAN)
+    help
+      0=Off, 1=Red, 2=Green, 3=Yellow, 4=Blue, 5=Magenta, 6=Cyan, 7=White
+
 # Layer indicator settings
 config RGBLED_WIDGET_SHOW_LAYER_CHANGE
     bool "Indicate highest active layer on each layer change with a sequence of blinks"

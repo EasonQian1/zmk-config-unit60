@@ -667,15 +667,17 @@ switch (profile_index) {
             duration_ms = CONFIG_RGBLED_WIDGET_CONN_CONNECTED_DURATION_MS; 
             LOG_INF("BLE Profile %d connected, color %s", profile_index, color_names[color_idx]);
         } else if (zmk_ble_active_profile_is_open()) {
-            pattern.type = ANIM_PULSE;
-            pattern.period_ms = 500; 
-            pattern.start_color = color_idx;
-            duration_ms = CONFIG_RGBLED_WIDGET_CONN_ADV_DURATION_MS; 
-            LOG_INF("BLE Profile %d advertising, pulsing %s", profile_index, color_names[color_idx]);
-        } else {
-            // 断开且未广播：短促闪烁警告
+            // 配对/广播中：蓝色 1Hz 闪烁（亮 500ms / 灭 500ms）
             pattern.type = ANIM_BLINK;
-            pattern.period_ms = 500;
+            pattern.period_ms = 1000;
+            pattern.start_color = color_idx;
+            pattern.end_color = 0;
+            duration_ms = CONFIG_RGBLED_WIDGET_CONN_ADV_DURATION_MS;
+            LOG_INF("BLE Profile %d advertising, blinking 1Hz %s", profile_index, color_names[color_idx]);
+        } else {
+            // 断开且未广播（等待回连）：蓝色 1Hz 闪烁
+            pattern.type = ANIM_BLINK;
+            pattern.period_ms = 1000;
             pattern.start_color = color_idx;
             pattern.end_color = 0; // 黑/灭
             duration_ms = CONFIG_RGBLED_WIDGET_CONN_DISCONNECTED_DURATION_MS;
