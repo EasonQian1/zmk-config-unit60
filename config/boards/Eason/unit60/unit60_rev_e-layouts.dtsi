@@ -21,8 +21,8 @@
 			, <&key_physical_attrs 100 100 1000    0       0     0     0>   // 0
 			, <&key_physical_attrs 100 100 1100    0       0     0     0>   // -
 			, <&key_physical_attrs 100 100 1200    0       0     0     0>   // =
-			, <&key_physical_attrs 100 100 1325    0       0     0     0>   // BkSp (shifted +25)
-			, <&key_physical_attrs 100 100 1425    0       0     0     0>   // Del (shifted +25)
+			, <&key_physical_attrs 100 100 1325    0       0     0     0>   // \\ | (shifted +25)
+			, <&key_physical_attrs 100 100 1425    0       0     0     0>   // ` ~ (shifted +25)
 
 			, <&key_physical_attrs 150 100    0  100       0     0     0>   // Tab (1.5U)
 			, <&key_physical_attrs 100 100  150  100       0     0     0>   // Q
@@ -35,7 +35,7 @@
 			, <&key_physical_attrs 100 100  850  100       0     0     0>   // I
 			, <&key_physical_attrs 100 100  950  100       0     0     0>   // O
 			, <&key_physical_attrs 100 100 1050  100       0     0     0>   // P
-			, <&key_physical_attrs 150 100 1150  100       0     0     0>   // \ (1.5U)
+			, <&key_physical_attrs 150 100 1150  100       0     0     0>   // BkSp (1.5U)
 			, <&key_physical_attrs 100 100 1325  100       0     0     0>   // [ (shifted +25)
 			, <&key_physical_attrs 100 100 1425  100       0     0     0>   // ] (shifted +25)
 
