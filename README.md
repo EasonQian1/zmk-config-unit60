@@ -73,13 +73,14 @@
 
 ## 灯光指示
 
-> 单颗 WS2812（索引 0），所有状态共用。**unit60_charger.c** 负责插线/充满，**rgbled_widget** 负责蓝牙、层、Caps Lock、低电量。同一时刻只有一方写灯。
+> 单颗 WS2812（索引 0），所有状态共用。**unit60_charger.c** 负责插线/充满，**rgbled_widget** 负责蓝牙、层、Caps Lock、低电量。charger 在插线红闪与绿灯常亮期间**独占**这颗灯，widget 此时不写灯、也不关断 WS2812 供电。
 
 ### 一、插线提示（unit60_charger.c）
 
 - 每 100ms 轮询一次（首拍在启动后 500ms），读 `zmk_usb_is_powered()` 与 `zmk_battery_state_of_charge()`
 - **不使用** BQ24075 的 CHG 引脚（P1.13 定义保留，但不参与判定）：CHG 拉高只代表充到 4.2V 终止点，与 UI 上的百分比不一致，且涓流阶段会抖动
 - "充满"的判定 = 软件电量 **≥ 95%**
+- 点亮前先确认 WS2812 外部电源（`ext-power`，P0.30）是开的；被 widget 关过就重新打开并等 10ms 再发颜色，否则灯带没电、数据无效
 
 | 场景 | 灯光 | 持续 |
 |------|------|------|
@@ -110,9 +111,9 @@
 | 层 | 灯光 | 动画 |
 |----|------|------|
 | Base（层 0） | ⚫ 熄灭 | - |
-| FN1 / FN2 / FN3 | ⚪ 白色 | `ANIM_FADE`，周期 1000ms，从黑渐变到白循环 |
+| FN1 / FN2 / FN3 | ⚪ 白色常亮 | `ANIM_STATIC` |
 
-> 代码里层颜色是渐变（黑→白，1 秒一轮），不是死白常亮；松开 FN 回 Base 后熄灭。
+> 按下 FN 白色常亮，松开立即熄灭（`update_layer_color()` 在每次层状态变化时写静态色，黑色即熄灭）。`indicate_layer_enhanced()` 里的渐变分支仅在 `CONFIG_RGBLED_WIDGET_SHOW_LAYER_CHANGE=y` 时才会被调用，本配置未启用。
 
 **3. 电量（仅电池供电时）**
 
@@ -158,12 +159,13 @@ charger 在插线 5 秒内独占 LED；widget 内部按代码 `PRIORITY_*` 排�
 
 ### 五、关键规则
 
-1. **charger 只在插线 5 秒内写灯**，之后仅在插着线且电量 ≥95% 时写绿常亮，其余时间完全停写
-2. **charger 与 widget 不同时写电量灯**：USB 供电且 <95% 时 widget 不写电量
+1. **charger 独占 LED 的两个窗口**：插线红闪 5 秒、插着线且 ≥95% 的绿灯常亮；期间 widget 的 `set_status_led()` 直接返回 `-EBUSY`
+2. **charger 与 widget 共用 `ws2812_mutex`**；charger 每次直写 SPI 后会让 widget 的帧缓存失效，避免"灯卡在错色"
 3. **所有状态共用单颗 LED**（BATTERY / CONN / CAPSLOCK / LAYER 索引均为 0）
 4. **电量 20%~80% 不亮灯**，只有 ≤20% 才红灯常亮；≤5% 优先级最高
 5. **蓝牙全通道统一蓝色**；USB 传输提示已关闭，插线提示由 charger 负责
 6. **断开未广播直接熄灭**，靠再切通道触发重连
+7. **charger 用灯期间 widget 不关 WS2812 外部电源**，否则绿灯/红闪会被掐断
 
 ### 六、典型场景
 
@@ -214,7 +216,10 @@ zmk-eason60-rev_e/
 - 充满判定用 `zmk_battery_state_of_charge()` ≥ 95%；**不读** P1.13 的 BQ24075 CHG 引脚（定义保留，未参与逻辑）
 - 每 100ms 轮询（首拍 500ms）：插线沿 → 红 1Hz 闪 5 次（5 秒）→ 电量 ≥95% 转绿常亮，否则熄灯归还 widget
 - IDLE 态持续轮询，充电中涨到 95% 会补亮绿灯；拔线或电量跌破 95% 立即熄灯
-- 电量 ≤20% 的红色常亮不在这里，由 widget 负责（charger 只在 USB 供电时动作）
+- 写灯前检查并打开 `ext-power`（P0.30，`zmk,ext-power-generic`）；重新上电后强制重发颜色
+- 写 SPI 前取 `ws2812_mutex`，写完调用 `ws2812_invalidate_strip_cache()` 让 widget 重发
+- 通过 `unit60_charger_led_owned()` 让 widget 在红闪/绿灯期间让路
+- 电量 ≤20% 的红色常亮不在这里，由 widget 负责
 
 ### 2. rgbled_widget（本地源码，已修复 ZMK main API 兼容）
 
@@ -228,7 +233,7 @@ zmk-eason60-rev_e/
 - 支持 WS2812 SPI 驱动（单颗 LED，所有状态共享索引 0）
 - 支持动画（闪烁/脉冲/常亮）
 - 蓝牙 3 通道统一蓝色：已连接常亮 5 秒，广播/待连接 1Hz 闪烁 20 秒，断开未广播直接熄灭
-- FN 层白色（1000ms 渐变），Caps Lock 黄色常亮
+- FN 层白色常亮（按住亮、松开灭），Caps Lock 黄色常亮
 - 电量 ≤20% 红色常亮，>20% 不显示颜色
 
 ## 编译和刷入
@@ -288,6 +293,15 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-11 修复插线/充满指示灯失效（ext_power、独占仲裁、SPI 锁与帧缓存）
+
+- **ext_power**：charger 点亮前先确认并打开 WS2812 外部电源（`ext-power`，P0.30）；此前 widget 在 IDLE 或全黑 15s 后关断该电源，charger 只发 SPI 数据，表现为"静置后插线不亮/绿灯不亮"
+- **独占仲裁**：新增 `unit60_charger_led_owned()`，红闪窗口与绿灯常亮期间 widget 的 `set_status_led()` 返回 `-EBUSY` 让路，绿灯不再被 Caps/层/蓝牙事件覆盖而永久丢失
+- **视频率**：charger 写 SPI 前取 `ws2812_mutex`，消除两条线程并发写灯带的坏帧
+- **帧缓存**：新增 `ws2812_invalidate_strip_cache()`，charger 直写后让 widget 的 `transmitted_colors` 判重失效，修复"灯卡在错色/蓝牙指示丢失"
+- **残留状态**：USB 供电且电量 <95% 时，widget 主动释放自己占的电池灯（`ws2812_clear_status_led(STATUS_BATTERY)`），避免充电中因旧状态又亮起低电红灯
+- **电源看门狗**：charger 用灯期间 widget 取消 ext_power 关断，避免绿灯/红闪被掐断
+
 ### 2026-12-10 键位按实测配列重排（Base + F1 层）
 
 - **Base 层第 1 行右侧**：`Backspace`/`Delete` 改为 `\|` 与 `~`（BkSp 移到第 2 行 1.5U 位）
@@ -305,7 +319,7 @@ zmk-eason60-rev_e/
 - **低电量**：≤20% 与 ≤5% 由 400ms 红色快闪改为**红色常亮**（`ANIM_STATIC`）
 - **充满绿常亮**：新增 `RGBLED_WIDGET_BATTERY_LEVEL_FULL`（默认 95）与 `RGBLED_WIDGET_BATTERY_COLOR_FULL`（绿），widget 在 USB 供电且 ≥95% 时补写绿灯
 - **蓝牙断开**：未成功连接（断开且未广播）改为直接熄灭，`CONN_DISCONNECTED_DURATION_MS=0`；重连需再切一次该通道
-- **README**：灯光指示整章按代码重写（插线表、蓝牙表、层渐变、电量阈值、优先级、颜色总览、典型场景）
+- **README**：灯光指示整章按代码重写（插线表、蓝牙表、层颜色、电量阈值、优先级、颜色总览、典型场景）
 - **测试验证**：待 GitHub Actions 编译 + 烧录实测
 
 ### 2026-12-09 灯光指示：Caps 改黄、FN 改白；蓝牙指示节奏重定（commit `e8bdfca`）

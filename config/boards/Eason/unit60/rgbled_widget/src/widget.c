@@ -54,6 +54,9 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define ZMK_LED_CAPSLOCK_BIT BIT(1)
 #endif
 
+// unit60_charger.c：插线提示 / 充满绿灯期间独占 LED，widget 让路
+extern bool unit60_charger_led_owned(void);
+
 // Forward declarations for WS2812 functions
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
 #include <zephyr/drivers/led_strip.h>
@@ -382,6 +385,11 @@ static enum status_priority get_priority_for_status(enum status_type status_type
 
 static int set_status_led(enum status_type status_type, uint8_t color_idx, 
                          uint16_t duration_ms, bool persistent) {
+    /* charger 正在插线提示/显示充满绿灯时，widget 不抢这颗灯 */
+    if (unit60_charger_led_owned()) {
+        LOG_DBG("Charger owns LED, skip status %d", status_type);
+        return -EBUSY;
+    }
     LOG_DBG("Set status=%d, color=%d, timeout=%d, persistent=%d", status_type, color_idx,
             duration_ms, persistent);
     uint8_t primary_led = get_primary_led_for_status(status_type);
@@ -569,10 +577,13 @@ static void update_all_animations(void) {
 
 // Enhanced status indication with patterns
 static int indicate_battery_enhanced(void) {
+    if (unit60_charger_led_owned()) {
+        return 0;
+    }
     // USB 供电时：
     //   - 插线瞬间的红灯提示（1Hz x5 后熄灭）由 unit60_charger.c 负责
     //   - 电量 >= 95% 时由这里接管，绿灯常亮表示已充满
-    //   - 电量 < 95% 时直接返回，不写 LED，避免和 charger 抢灯
+    //   - 电量 < 95% 时清掉残留的电池状态，不占灯，避免和 charger 抢
     if (zmk_usb_is_powered()) {
         if (get_local_battery_level() >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL) {
             struct animation_state full_pat = {0};
@@ -589,6 +600,8 @@ static int indicate_battery_enhanced(void) {
                     CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL);
             return full_ret;
         }
+        /* 充电中未满：释放电池状态（只清自己占的灯），交给 charger */
+        ws2812_clear_status_led(STATUS_BATTERY);
         return 0;
     }
 
@@ -637,6 +650,9 @@ static int indicate_battery_enhanced(void) {
 }
 
 static int indicate_connectivity_ws2812(void) {
+    if (unit60_charger_led_owned()) {
+        return 0;
+    }
     // 【关键修复】在设置蓝牙连接指示之前，先清除层状态LED
     // 根因：set_led_with_sharing()会把当前颜色保存为base_color，3秒后恢复
     // 如果层状态LED是黄色(FN黄灯bug)，base_color被保存为黄色，3秒后恢复黄色继续亮
@@ -1011,6 +1027,13 @@ static int ws2812_update_strip_locked(void) {
         strip_cache_valid = false;
     }
     return ret;
+}
+
+/* unit60_charger.c 直写 SPI 后调用：让帧缓存失效，强制下一次刷新重发 */
+void ws2812_invalidate_strip_cache(void) {
+    k_mutex_lock(&ws2812_mutex, K_FOREVER);
+    strip_cache_valid = false;
+    k_mutex_unlock(&ws2812_mutex);
 }
 
 static void ws2812_clear_strip(void) {
@@ -1640,6 +1663,10 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
         break;
     case ZMK_ACTIVITY_IDLE:
     case ZMK_ACTIVITY_SLEEP:
+        if (unit60_charger_led_owned()) {
+            LOG_INF("Activity IDLE but charger owns LED, keep charging indication");
+            break;
+        }
         LOG_INF("Activity %s, turning off LEDs and ext_power",
                 ev->state == ZMK_ACTIVITY_IDLE ? "IDLE" : "SLEEP");
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
@@ -1787,7 +1814,10 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
 
         // ===== 看门狗逻辑：无动画且黑屏时，倒数断电 =====
         if (ext_power_dev && CONFIG_RGBLED_WIDGET_EXT_POWER_TIMEOUT_MS > 0) {
-            if (has_lit_led || is_active) {
+            if (unit60_charger_led_owned()) {
+                /* charger 正在用灯，别把 WS2812 供电掐掉 */
+                k_work_cancel_delayable(&ext_power_off_work);
+            } else if (has_lit_led || is_active) {
                 k_work_cancel_delayable(&ext_power_off_work);
             } else {
                 if (ext_power_is_on && k_work_delayable_remaining_get(&ext_power_off_work) == 0) {
