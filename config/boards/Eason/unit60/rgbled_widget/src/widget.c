@@ -637,8 +637,16 @@ static int indicate_battery_enhanced(void) {
             pattern.start_color = color_idx;
         }
         LOG_INF("Enhanced battery indication: level %d%%, color %s", battery_level, color_names[color_idx]);
-        ret = set_status_led(STATUS_BATTERY, color_idx,
-                             CONFIG_RGBLED_WIDGET_BATTERY_BLINK_MS, false);
+
+        /* 正常电量（高/中）配置为 0=黑色：不占灯，释放给层/Caps/蓝牙。
+         * 之前这里用 BLINK_MS 超时共享，导致低电红灯只亮 2 秒就被释放，
+         * 这里改为：黑色直接释放，有颜色则常亮（duration=0 且 persistent）。 */
+        if (color_idx == 0) {
+            ws2812_clear_status_led(STATUS_BATTERY);
+            return 0;
+        }
+
+        ret = set_status_led(STATUS_BATTERY, color_idx, 0, true);
     
     // 下发状态到 LED 引擎
     uint8_t battery_led = get_primary_led_for_status(STATUS_BATTERY);
@@ -1153,6 +1161,13 @@ static void return_shared_led(uint8_t led_index) {
         state->anim.type = ANIM_STATIC; 
         
         LOG_DBG("Returned shared LED %d to base color %d", led_index, state->base_color);
+
+        /* 【修复白灯卡死】：base_color 可能是抢灯那一刻的层颜色（例如按住 FN 时
+         * 蓝牙事件把底色存成白色）。超时后如果直接恢复 base_color，松开 FN 也
+         * 不会熄灭。这里改为按当前实际最高层重新计算一次层颜色。 */
+#if SHOW_LAYER_COLORS
+        update_layer_color();
+#endif
     }
     schedule_led_update();
 }
