@@ -3,81 +3,59 @@
  *
  * SPDX-License-Identifier: MIT
  *
- * BQ24075 charging status indicator for unit60
+ * unit60 电源/充电指示（WS2812 单灯，与 zmk-rgbled-widget 共享）
  *
- * Hardware:
- *   BQ24075 CHG (open-drain, active-low) -> E73 pin 6 = P1.13, 10k series
- *   External pull-up required on CHG line
+ * 指示逻辑（2026-12-10 版）:
  *
- * Behavior (WS2812 single LED, shared with zmk-rgbled-widget):
+ *   1. 插 USB（充电 或 纯有线模式）:
+ *        红灯 1Hz 闪 5 次（亮500ms/灭500ms，共 5 秒）→ 熄灭
+ *   2. 插着 USB 且电量 >= 95%:
+ *        绿灯常亮（表示已充满）
+ *   3. 拔 USB:
+ *        立即熄灭
+ *   4. 电池供电:
+ *        charger 不写灯。低电量（<=20%）红灯常亮由 rgbled_widget 负责。
  *
- *   USB plug-in event (transition no-USB -> USB):
- *     If charging (CHG=low):
- *       Red slow blink (1Hz) for 3s -> "charging"
- *       Then off, charger stops writing LED, widget takes over.
- *     If full (CHG=high):
- *       Green solid for 3s -> "full / USB connected"
- *       Then off, charger stops writing LED, widget takes over.
+ * 说明:
+ *   - "充满"判定改为软件电量 95%，不再依赖 BQ24075 的 CHG 引脚。
+ *     原因：CHG 拉高只能说明充到 4.2V 终止点，和 UI 上"95%"不一致，
+ *     且 BQ24075 在涓流/再充阶段 CHG 会反复抖动。
+ *   - CHG 引脚（P1.13）仍保留硬件定义，但不再参与判定。
  *
- *   After the 3s indicator: charger does NOT write LED at all.
- *   All other states (low battery, FN layer, Caps, BLE, etc.)
- *   are handled entirely by zmk-rgbled-widget.
- *
- *   On USB unplug: immediately stop any indicator, charger goes idle.
- *
- * Poll interval: 100ms (1 tick = 100ms, 30 ticks = 3s)
+ * 轮询周期 100ms（1 tick = 100ms）
  */
 
 #include <zephyr/kernel.h>
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
-#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/led_strip.h>
 #include <zephyr/logging/log.h>
 #include <zmk/usb.h>
-
-/* USB 供电检测：改用 ZMK 官方 API zmk_usb_is_powered()，
- * 与 rgbled_widget/widget.c 使用同一套检测，确保插线事件能被可靠识别。
- *
- * 背景：此前直接裸读 nRF52840 USBD_USBREGSTATUS 寄存器 bit0(VBUSDETECT)
- * 来判 VBUS，但该寄存器依赖 USB 外设电源域激活，在充电供电场景下往往读不到
- * VBUS，导致插线事件永不触发、充电橙色/绿色提示"插上去不亮"。
- */
-static bool usb_vbus_present(void)
-{
-	return zmk_usb_is_powered();
-}
+#include <zmk/battery.h>
 
 LOG_MODULE_REGISTER(unit60_charger, LOG_LEVEL_INF);
-
-/* ---- BQ24075 CHG pin: P1.13, active-low open-drain ---- */
-static const struct gpio_dt_spec chg_pin = {
-	.port = DEVICE_DT_GET(DT_NODELABEL(gpio1)),
-	.pin = 13,
-	.dt_flags = GPIO_ACTIVE_LOW,
-};
 
 /* ---- WS2812 LED strip (alias status-ws2812 in overlay) ---- */
 #define LED_STRIP_NODE DT_ALIAS(status_ws2812)
 static const struct device *led_strip;
 
-/* ---- Simple state machine ---- */
+/* ---- 状态机 ---- */
 enum charger_state {
-	STATE_IDLE,             /* charger not writing LED, widget controls */
-	STATE_CHARGING,          /* red slow blink = charging (3s after plug-in) */
-	STATE_FULL_GREEN,        /* green solid = full / USB connected (3s after plug-in) */
+	STATE_IDLE,          /* 不写灯，widget 控制 */
+	STATE_PLUGIN_BLINK,  /* 插线提示：红灯 1Hz x 5 次 */
+	STATE_FULL_GREEN,    /* 已充满：绿灯常亮 */
 };
 
 static enum charger_state current_state = STATE_IDLE;
-static int state_ticks = 0;        /* 1 tick = 100ms */
+static int state_ticks = 0;
 static bool prev_usb_powered = false;
 static bool initialized = false;
 
-/* Timing constants (in 100ms ticks) */
-#define DURATION_3S            30   /* 3 seconds */
-#define BLINK_HALF_PERIOD      5    /* 500ms on / 500ms off = 1Hz */
+/* 时间常数（单位 100ms） */
+#define DURATION_PLUGIN_TICKS  50   /* 5.0s = 1Hz x 5 次 */
+#define BLINK_HALF_TICKS       5    /* 500ms 亮 / 500ms 灭 */
+#define FULL_THRESHOLD         95   /* 电量 >= 95% 视为充满 */
 
-/* Write a single RGB pixel to the WS2812 strip (overrides widget) */
 static void set_led_color(uint8_t r, uint8_t g, uint8_t b)
 {
 	if (!device_is_ready(led_strip)) {
@@ -88,84 +66,84 @@ static void set_led_color(uint8_t r, uint8_t g, uint8_t b)
 	led_strip_update_rgb(led_strip, &pixel, 1);
 }
 
-/* Transition to IDLE: turn off LED and stop writing (widget takes over) */
-static void go_idle(void)
+static void led_off(void)
 {
 	set_led_color(0, 0, 0);
+}
+
+static void go_idle(void)
+{
 	current_state = STATE_IDLE;
 	state_ticks = 0;
 }
 
-/* Main poll worker: runs every 100ms */
 static void charger_work_handler(struct k_work *work)
 {
 	if (!initialized) {
 		return;
 	}
 
-	/* gpio_pin_get_dt with GPIO_ACTIVE_LOW:
-	 * physical low  (charging)  -> returns 1
-	 * physical high (not chg)   -> returns 0
-	 */
-	int val = gpio_pin_get_dt(&chg_pin);
-	bool chg_active = (val == 1);
-	bool usb_powered = usb_vbus_present();
+	bool usb_powered = zmk_usb_is_powered();
+	uint8_t soc = zmk_battery_state_of_charge();
 
-	/* ---- Detect USB plug-in event (transition no-USB -> USB) ---- */
+	/* ---- 插线事件：红灯 1Hz 闪 5 次 ---- */
 	if (usb_powered && !prev_usb_powered) {
-		LOG_INF("USB plugged in (CHG_phys=%d, charging=%s)",
-			val, chg_active ? "yes" : "no");
-
-		if (chg_active) {
-			/* Battery charging: red blink 3s */
-			current_state = STATE_CHARGING;
-			state_ticks = 0;
-			LOG_INF("Indicator: charging red blink (3s)");
-		} else {
-			/* Battery full / USB only: green solid 3s */
-			current_state = STATE_FULL_GREEN;
-			state_ticks = 0;
-			LOG_INF("Indicator: full green solid (3s)");
-		}
+		LOG_INF("USB plugged in (soc=%d%%), red blink 1Hz x5", soc);
+		current_state = STATE_PLUGIN_BLINK;
+		state_ticks = 0;
 	}
 
-	/* ---- Detect USB unplug event ---- */
+	/* ---- 拔线事件：立即灭 ---- */
 	if (!usb_powered && prev_usb_powered) {
-		LOG_INF("USB unplugged, charger going idle");
+		LOG_INF("USB unplugged, LED off");
+		led_off();
 		go_idle();
 	}
 
 	prev_usb_powered = usb_powered;
 
-	/* ---- State machine (charger only writes LED during 3s indicator) ---- */
 	switch (current_state) {
-	case STATE_CHARGING:
-		/* Red slow blink (1Hz) for 3 seconds = charging */
-		if ((state_ticks % (BLINK_HALF_PERIOD * 2)) < BLINK_HALF_PERIOD) {
-			set_led_color(255, 0, 0); /* red */
+	case STATE_PLUGIN_BLINK:
+		if ((state_ticks % (BLINK_HALF_TICKS * 2)) < BLINK_HALF_TICKS) {
+			set_led_color(255, 0, 0); /* 红 */
 		} else {
-			set_led_color(0, 0, 0);     /* off */
+			led_off();
 		}
 		state_ticks++;
-		if (state_ticks >= DURATION_3S) {
-			LOG_INF("Charging indicator complete, charger going idle");
-			go_idle();
+		if (state_ticks >= DURATION_PLUGIN_TICKS) {
+			/* 5 次闪完：充满则转绿灯常亮，否则熄灭 */
+			if (usb_powered && soc >= FULL_THRESHOLD) {
+				LOG_INF("Plug-in done, soc %d%% >= %d%%, green solid",
+					soc, FULL_THRESHOLD);
+				current_state = STATE_FULL_GREEN;
+				state_ticks = 0;
+				set_led_color(0, 200, 0);
+			} else {
+				LOG_INF("Plug-in done, LED off (soc=%d%%)", soc);
+				led_off();
+				go_idle();
+			}
 		}
 		break;
 
 	case STATE_FULL_GREEN:
-		/* Green solid for 3 seconds = full / USB connected */
-		set_led_color(0, 200, 0);
-		state_ticks++;
-		if (state_ticks >= DURATION_3S) {
-			LOG_INF("Full indicator complete, charger going idle");
+		/* 充电期间电量跌破 95%（或拔线）→ 熄灯 */
+		if (!usb_powered || soc < FULL_THRESHOLD) {
+			LOG_INF("Not full anymore (usb=%d, soc=%d%%), LED off", usb_powered, soc);
+			led_off();
 			go_idle();
 		}
 		break;
 
 	case STATE_IDLE:
 	default:
-		/* Do NOT write LED here. Widget has full control. */
+		/* 插着线且电量到达 95% → 绿灯常亮（可能在充电过程中才涨到 95%） */
+		if (usb_powered && soc >= FULL_THRESHOLD) {
+			LOG_INF("soc %d%% >= %d%%, green solid", soc, FULL_THRESHOLD);
+			current_state = STATE_FULL_GREEN;
+			state_ticks = 0;
+			set_led_color(0, 200, 0);
+		}
 		break;
 	}
 }
@@ -181,32 +159,19 @@ K_TIMER_DEFINE(charger_timer, charger_timer_handler, NULL);
 
 static int unit60_charger_init(void)
 {
-	/* Get LED strip */
 	led_strip = DEVICE_DT_GET(LED_STRIP_NODE);
 	if (!device_is_ready(led_strip)) {
 		LOG_ERR("LED strip (status-ws2812) not ready");
 		return -ENODEV;
 	}
 
-	/* Configure CHG pin: input + internal pull-up (BQ24075 is open-drain) */
-	if (!gpio_is_ready_dt(&chg_pin)) {
-		LOG_ERR("CHG GPIO port (gpio1) not ready");
-		return -ENODEV;
-	}
-
-	int ret = gpio_pin_configure_dt(&chg_pin, GPIO_INPUT | GPIO_PULL_UP);
-
-	if (ret != 0) {
-		LOG_ERR("Failed to configure CHG pin P1.13: %d", ret);
-		return ret;
-	}
-
 	initialized = true;
 
-	/* Start polling: first check after 500ms, then every 100ms */
+	/* 首次 500ms 后开始，之后每 100ms 一次 */
 	k_timer_start(&charger_timer, K_MSEC(500), K_MSEC(100));
 
-	LOG_INF("BQ24075 charger indicator initialized (CHG=P1.13, 3s plug-in indicator only)");
+	LOG_INF("unit60 power indicator initialized (plug-in red 1Hz x5, full >=%d%% green solid)",
+		FULL_THRESHOLD);
 	return 0;
 }
 

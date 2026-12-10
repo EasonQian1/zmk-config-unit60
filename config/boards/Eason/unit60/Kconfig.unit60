@@ -186,6 +186,15 @@ config RGBLED_WIDGET_BATTERY_LEVEL_HIGH
     int "High battery level percentage"
     default 80
 
+config RGBLED_WIDGET_BATTERY_LEVEL_FULL
+    int "Battery level treated as fully charged (USB powered, green solid)"
+    default 95
+
+config RGBLED_WIDGET_BATTERY_COLOR_FULL
+    int "Color shown when USB powered and battery >= LEVEL_FULL"
+    range 0 7
+    default $(COLOR_GREEN)
+
 config RGBLED_WIDGET_BATTERY_LEVEL_LOW
     int "Low battery level percentage"
     default 20
