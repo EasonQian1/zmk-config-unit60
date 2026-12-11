@@ -80,6 +80,9 @@ static void schedule_led_update(void);
 void update_layer_color(void);
 #endif
 
+/* 前向声明：背景层刷新（实现放在 update_layer_color 之后） */
+void unit60_led_refresh_base(void);
+
 // Enhanced priority system
 enum status_priority {
     PRIORITY_CRITICAL_BATTERY = 0,  // Highest - never shareable
@@ -220,6 +223,11 @@ static uint8_t get_local_battery_level(void) {
 uint8_t led_current_color = 0;
 uint8_t led_layer_color = 0;
 
+/* 背景层颜色（0 = 无）。
+ * 用途：充满电绿常亮这类"底面状态"，优先级放在 Caps / 蓝牙 / 层之下，
+ * 被它们盖住后由 unit60_led_refresh_base() 重新铺回来。 */
+static uint8_t led_background_color = 0;
+
 // low-level method to control the LED
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
 
@@ -336,6 +344,8 @@ static uint8_t get_primary_led_for_status(enum status_type status_type) {
         return CONFIG_RGBLED_WIDGET_CAPSLOCK_LED_INDEX;
     case STATUS_LAYER:
         return CONFIG_RGBLED_WIDGET_LAYER_LED_INDEX;
+    case STATUS_BACKGROUND:
+        return CONFIG_RGBLED_WIDGET_LAYER_LED_INDEX; /* 与层共用同一颗，靠优先级仲裁 */
     case STATUS_CUSTOM:
     default:
         return CONFIG_RGBLED_WIDGET_LED_COUNT; // Invalid index to trigger sharing
@@ -377,6 +387,8 @@ static enum status_priority get_priority_for_status(enum status_type status_type
         return PRIORITY_CAPSLOCK; 
     case STATUS_LAYER:
         return PRIORITY_LAYER_CHANGE;
+    case STATUS_BACKGROUND:
+        return PRIORITY_AMBIENT; /* 最低：Caps / 蓝牙 / 层都能盖掉 */
     case STATUS_CUSTOM:
     default:
         return PRIORITY_MANUAL_TRIGGER;
@@ -1580,11 +1592,11 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
         // 从状态管理器中清除大写锁定占用
         ws2812_clear_status_led(STATUS_CAPSLOCK);
         
-        // 只有当前 LED 真的是由 CapsLock 控制时，才强制更新底层动画恢复到底色
+        // 只有当前 LED 真的是由 CapsLock 控制时，才把底面重新铺一遍
         if (was_showing_caps) {
-            pattern.type = ANIM_STATIC;
-            pattern.start_color = led_layer_color;
-            set_led_pattern(caps_led, &pattern);
+            /* 不能直接写 led_layer_color：层 0 时 led_layer_color 是黑，
+             * 会把"充满绿"这类背景顶掉。统一走底面刷新。 */
+            unit60_led_refresh_base();
             
             // 【新增找回逻辑】：大写关闭后，如果依然插着数据线，主动唤醒充电指示灯
   #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
@@ -1611,6 +1623,21 @@ ZMK_SUBSCRIPTION(led_capslock_listener, zmk_hid_indicators_changed);
 void update_layer_color(void) {
     uint8_t index = zmk_keymap_highest_layer_active();
 
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
+    /* 回到层 0 且设了背景色（充满绿）：铺背景，而不是写黑。
+     * 层状态占的是优先级 3，会挡住背景的 5，所以先把它清掉。 */
+    if (index == 0 && led_background_color != 0) {
+        ws2812_clear_status_led(STATUS_LAYER);
+        if (set_status_led(STATUS_BACKGROUND, led_background_color, 0, true) == 0) {
+            led_layer_color = 0;
+            LOG_INF("Background %s shown (layer 0)", color_names[led_background_color]);
+        }
+        /* 被更高优先级占着（Caps / 蓝牙 / 低电）就先不管，
+         * 等它们结束时走 unit60_led_refresh_base() 再铺回来 */
+        return;
+    }
+#endif
+
     // 【关键修复】去掉条件判断，每次都强制刷新层颜色，避免偶发FN层黄灯常亮bug
     led_layer_color = layer_color_idx[index];
 
@@ -1622,6 +1649,44 @@ void update_layer_color(void) {
     LOG_INF("Setting layer color to %s for layer %d", color_names[led_layer_color], index);
     k_msgq_put(&led_msgq, &color, K_NO_WAIT);
 #endif
+}
+
+/**
+ * 重新铺一次"底面"：有背景色且在层 0 就铺背景，否则按层色刷新。
+ * Caps 关闭、蓝牙超时归还、层松开、活动恢复 之后都要调它，
+ * 否则背景（充满绿）会被上一次的黑色色块顶掉。
+ */
+void unit60_led_refresh_base(void) {
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
+    if (zmk_keymap_highest_layer_active() == 0 && led_background_color != 0) {
+        ws2812_clear_status_led(STATUS_LAYER);
+        set_status_led(STATUS_BACKGROUND, led_background_color, 0, true);
+        return;
+    }
+#endif
+#if SHOW_LAYER_COLORS
+    update_layer_color();
+#else
+    ws2812_clear_status_led(STATUS_LAYER);
+#endif
+}
+
+/** 设置背景色（0 = 取消）。充满绿、纯有线提示都用它。 */
+int unit60_led_set_background(uint8_t color_idx) {
+    if (color_idx == led_background_color) {
+        /* 没变化也要刷一次：可能刚被 Caps/蓝牙盖住，现在它们已经结束 */
+        unit60_led_refresh_base();
+        return 0;
+    }
+
+    led_background_color = color_idx;
+    if (color_idx == 0) {
+        /* 取消背景：清掉背景状态，回到层色 / 黑 */
+        ws2812_clear_status_led(STATUS_BACKGROUND);
+    }
+    unit60_led_refresh_base();
+    LOG_INF("Background set to %s", color_names[color_idx]);
+    return 0;
 }
 
 static int led_layer_color_listener_cb(const zmk_event_t *eh) {
@@ -1664,6 +1729,13 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
     case ZMK_ACTIVITY_SLEEP:
         if (unit60_charger_led_owned()) {
             LOG_INF("Activity IDLE but charger owns LED, keep charging indication");
+            break;
+        }
+        /* 背景灯（充满绿）是"插着线就一直亮"的常驻指示，空闲不熄；
+         * 它本身耗电极低，而且此时有 USB 供电。 */
+        if (led_background_color != 0) {
+            LOG_INF("Activity IDLE but background LED active, keep it on");
+            unit60_led_refresh_base();
             break;
         }
         LOG_INF("Activity %s, turning off LEDs and ext_power",

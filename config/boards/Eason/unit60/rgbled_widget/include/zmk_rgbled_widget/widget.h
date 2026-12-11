@@ -35,7 +35,8 @@ enum status_type {
     STATUS_CONNECTIVITY = 1,
     STATUS_LAYER = 2,
     STATUS_CUSTOM = 3,
-    STATUS_CAPSLOCK = 4
+    STATUS_CAPSLOCK = 4,
+    STATUS_BACKGROUND = 5 /* 最低优先级的底面状态（充满绿），可被上面全部覆盖 */
 };
 
 // Animation type definitions
@@ -74,6 +75,12 @@ int ws2812_set_shared_led(uint8_t primary_led, uint8_t fallback_led,
                          uint8_t color_idx, uint16_t duration_ms);
 int ws2812_return_shared_led(uint8_t led_index);
 bool ws2812_can_share_led(uint8_t led_index, uint8_t priority);
+
+/* 背景层（最低可见优先级）：Caps / 蓝牙 / 层都能盖掉它，
+ * 它们结束后由 unit60_led_refresh_base() 把背景重新铺回来。
+ * color_idx = 0 表示没有背景色（恢复成原来的"层色 / 黑"）。 */
+int unit60_led_set_background(uint8_t color_idx);
+void unit60_led_refresh_base(void);
 
 // Pattern and animation functions
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_ANIMATIONS)

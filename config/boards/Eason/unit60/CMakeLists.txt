@@ -4,6 +4,9 @@
 # BQ24075 充电状态检测（CHG → P1.13）
 zephyr_library_sources(unit60_charger.c)
 
+# 充满电绿常亮（作为最低优先级背景色，Caps/FN/蓝牙可覆盖）
+zephyr_library_sources(unit60_full_charge.c)
+
 # 本地 rgbled_widget（基于 hitsmaxft fork，已修复 ZMK main API 兼容）
 # 修复内容：zmk_endpoint_get_selected() -> zmk_endpoints_selected()（返回指针）
 zephyr_library_sources(rgbled_widget/src/widget.c)
