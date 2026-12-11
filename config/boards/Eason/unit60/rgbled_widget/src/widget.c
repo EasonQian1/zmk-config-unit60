@@ -597,40 +597,40 @@ static int indicate_battery_enhanced(void) {
     bool is_full = (battery_level >= 99);
 
     // 电池供电时：显示电量状态（高/中电量颜色设为0=黑色不显示，仅低电量<20%显示红色）
+    // battery_level == 0（电量计没数据）不点灯，直接让出灯位，不做任何提示
     if (battery_level == 0) {
-            color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MISSING;
-            pattern.type = ANIM_BLINK;
-            pattern.period_ms = 1000;
-            pattern.start_color = color_idx;
-            pattern.end_color = 0; // Black
-        } else if (battery_level <= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_CRITICAL) {
-            color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CRITICAL;
-            pattern.type = ANIM_STATIC; /* 缺电临界：红灯常亮不灭 */
-            pattern.start_color = color_idx;
-        } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_HIGH) {
-            color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
-            pattern.type = ANIM_STATIC;
-            pattern.start_color = color_idx;
-        } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
-            color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
-            pattern.type = ANIM_STATIC;
-            pattern.start_color = color_idx;
-        } else {
-            color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
-            pattern.type = ANIM_STATIC; /* 电量 <= 20%：红灯常亮不灭 */
-            pattern.start_color = color_idx;
-        }
-        LOG_INF("Enhanced battery indication: level %d%%, color %s", battery_level, color_names[color_idx]);
+        ws2812_clear_status_led(STATUS_BATTERY);
+        return 0;
+    }
 
-        /* 正常电量（高/中）配置为 0=黑色：不占灯，释放给层/Caps/蓝牙。
-         * 之前这里用 BLINK_MS 超时共享，导致低电红灯只亮 2 秒就被释放，
-         * 这里改为：黑色直接释放，有颜色则常亮（duration=0 且 persistent）。 */
-        if (color_idx == 0) {
-            ws2812_clear_status_led(STATUS_BATTERY);
-            return 0;
-        }
+    if (battery_level <= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_CRITICAL) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CRITICAL;
+        pattern.type = ANIM_STATIC; /* 缺电临界：红灯常亮不灭 */
+        pattern.start_color = color_idx;
+    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_HIGH) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
+        pattern.type = ANIM_STATIC;
+        pattern.start_color = color_idx;
+    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
+        pattern.type = ANIM_STATIC;
+        pattern.start_color = color_idx;
+    } else {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
+        pattern.type = ANIM_STATIC; /* 电量 <= 20%：红灯常亮不灭 */
+        pattern.start_color = color_idx;
+    }
+    LOG_INF("Enhanced battery indication: level %d%%, color %s", battery_level, color_names[color_idx]);
 
-        ret = set_status_led(STATUS_BATTERY, color_idx, 0, true);
+    /* 正常电量（高/中）配置为 0=黑色：不占灯，释放给层/Caps/蓝牙。
+     * 之前这里用 BLINK_MS 超时共享，导致低电红灯只亮 2 秒就被释放，
+     * 这里改为：黑色直接释放，有颜色则常亮（duration=0 且 persistent）。 */
+    if (color_idx == 0) {
+        ws2812_clear_status_led(STATUS_BATTERY);
+        return 0;
+    }
+
+    ret = set_status_led(STATUS_BATTERY, color_idx, 0, true);
     
     // 下发状态到 LED 引擎
     uint8_t battery_led = get_primary_led_for_status(STATUS_BATTERY);
