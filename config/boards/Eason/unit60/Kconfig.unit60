@@ -187,11 +187,15 @@ config RGBLED_WIDGET_BATTERY_LEVEL_HIGH
     default 80
 
 config RGBLED_WIDGET_BATTERY_LEVEL_FULL
-    int "Battery level treated as fully charged (USB powered, green solid)"
-    default 95
+    int "Battery level treated as fully charged"
+    default 90
+    help
+      Charger uses this as the "already full" threshold: when you plug in
+      USB with soc >= this value, it shows a 3 second green and then goes
+      dark. Charging to full shows no indication at all.
 
 config RGBLED_WIDGET_BATTERY_COLOR_FULL
-    int "Color shown when USB powered and battery >= LEVEL_FULL"
+    int "Color shown for the 3 second full/no-battery notice"
     range 0 7
     default $(COLOR_GREEN)
 

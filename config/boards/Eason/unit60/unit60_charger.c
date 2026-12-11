@@ -5,21 +5,25 @@
  *
  * unit60 电源/充电指示（WS2812 单灯，与 zmk-rgbled-widget 共享）
  *
- * 指示逻辑（2026-12-11 版）:
+ * 指示逻辑（2026-12-11 第二版）:
  *
  *   1. 插 USB（充电 或 纯有线模式）:
  *        红灯 1Hz 闪 5 次（亮500ms/灭500ms，共 5 秒）→ 熄灭
- *   2. 插着 USB 且电量 >= 95%:
- *        绿灯常亮（表示已充满）
- *   3. 拔 USB:
+ *   2. 红闪结束后读一次电量:
+ *        - 检测不到电池（soc 读到 0）或 soc >= 90%  → 绿灯常亮 3 秒 → 熄灭
+ *        - soc < 90%（真在充电）                    → 直接熄灭，充电过程不提示
+ *   3. 充满（>=90% / 充到顶）:
+ *        没有任何提示，灯交给 widget（Caps / FN / 低电都能正常用）
+ *   4. 拔 USB:
  *        立即熄灭
- *   4. 电池供电:
+ *   5. 电池供电:
  *        charger 不写灯。低电量（<=20%）红灯常亮由 rgbled_widget 负责。
  *
  * 与 widget 的仲裁:
- *   unit60_charger_led_owned() 返回 true 时（红闪窗口 / 绿灯常亮），
+ *   unit60_charger_led_owned() 返回 true 时（红闪窗口 / 3 秒绿闪），
  *   widget 的 set_status_led() 直接返回 -EBUSY 不抢灯，
  *   同时 widget 不会关断 WS2812 外部电源。
+ *   窗口一结束（STATE_IDLE）立刻交还，不再有"绿灯常亮独占"。
  *
  * WS2812 供电由 ext-power（P0.30）控制，widget 在空闲/黑屏 15s 后会关断。
  * 所以每次点亮前都要确保 ext_power 打开；掉电重上电后灯带数据已丢，
@@ -57,7 +61,7 @@ extern void ws2812_invalidate_strip_cache(void);
 enum charger_state {
 	STATE_IDLE,          /* 不写灯，widget 控制 */
 	STATE_PLUGIN_BLINK,  /* 插线提示：红灯 1Hz x 5 次 */
-	STATE_FULL_GREEN,    /* 已充满：绿灯常亮 */
+	STATE_FULL_NOTICE,   /* 红闪后：检测不到电池 / >=90% → 绿灯 3 秒 */
 };
 
 static enum charger_state current_state = STATE_IDLE;
@@ -72,7 +76,8 @@ static uint8_t last_r, last_g, last_b;
 /* 时间常数（单位 100ms） */
 #define DURATION_PLUGIN_TICKS  50   /* 5.0s = 1Hz x 5 次 */
 #define BLINK_HALF_TICKS       5    /* 500ms 亮 / 500ms 灭 */
-#define FULL_THRESHOLD         95   /* 电量 >= 95% 视为充满 */
+#define FULL_NOTICE_TICKS      30   /* 绿灯亮 3.0s 后熄灭 */
+#define FULL_THRESHOLD         CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL /* 默认 90 */
 #define EXT_POWER_SETTLE_MS    10   /* 上电后等待 WS2812 稳定 */
 
 /**
@@ -175,40 +180,41 @@ static void charger_work_handler(struct k_work *work)
 		}
 		state_ticks++;
 		if (state_ticks >= DURATION_PLUGIN_TICKS) {
-			/* 5 次闪完：充满则转绿灯常亮，否则熄灭 */
-			if (usb_powered && soc >= FULL_THRESHOLD) {
-				LOG_INF("Plug-in done, soc %d%% >= %d%%, green solid",
-					soc, FULL_THRESHOLD);
-				current_state = STATE_FULL_GREEN;
+			/*
+			 * 5 次闪完：只有"检测不到电池"或">=90%"才补 3 秒绿灯。
+			 * soc 读 0 = MAX17048 没数据（没装电池/纯有线/还没采样）。
+			 */
+			if (usb_powered && (soc == 0 || soc >= FULL_THRESHOLD)) {
+				LOG_INF("Plug-in done, soc=%d%% (%s), green 3s then off", soc,
+					soc == 0 ? "no battery" : "full");
+				current_state = STATE_FULL_NOTICE;
 				state_ticks = 0;
 				g = 200;
 			} else {
-				LOG_INF("Plug-in done, LED off (soc=%d%%)", soc);
+				LOG_INF("Plug-in done, charging (soc=%d%%), LED off", soc);
 				go_idle();
 			}
 		}
 		break;
 
-	case STATE_FULL_GREEN:
-		/* 拔线或电量跌破 95% → 熄灯交还 widget */
-		if (!usb_powered || soc < FULL_THRESHOLD) {
-			LOG_INF("Not full anymore (usb=%d, soc=%d%%), LED off",
-				usb_powered, soc);
+	case STATE_FULL_NOTICE:
+		/* 绿灯只亮 3 秒；充满后不再有任何常亮提示 */
+		if (!usb_powered) {
 			go_idle();
-		} else {
-			g = 200;
+			break;
 		}
+		state_ticks++;
+		if (state_ticks >= FULL_NOTICE_TICKS) {
+			LOG_INF("Full notice done, LED off (hand back to widget)");
+			go_idle();
+			break;
+		}
+		g = 200;
 		break;
 
 	case STATE_IDLE:
 	default:
-		/* 插着线且电量涨到 95% → 绿灯常亮 */
-		if (usb_powered && soc >= FULL_THRESHOLD) {
-			LOG_INF("soc %d%% >= %d%%, green solid", soc, FULL_THRESHOLD);
-			current_state = STATE_FULL_GREEN;
-			state_ticks = 0;
-			g = 200;
-		}
+		/* 充满/充电中都不点亮，灯归 widget */
 		break;
 	}
 
@@ -255,7 +261,7 @@ static int unit60_charger_init(void)
 	/* 首次 500ms 后开始，之后每 100ms 一次 */
 	k_timer_start(&charger_timer, K_MSEC(500), K_MSEC(100));
 
-	LOG_INF("unit60 power indicator initialized (plug-in red 1Hz x5, full >=%d%% green solid)",
+	LOG_INF("unit60 power indicator initialized (plug-in red 1Hz x5; no-batt or >=%d%% -> green 3s)",
 		FULL_THRESHOLD);
 	return 0;
 }

@@ -581,26 +581,10 @@ static int indicate_battery_enhanced(void) {
         return 0;
     }
     // USB 供电时：
-    //   - 插线瞬间的红灯提示（1Hz x5 后熄灭）由 unit60_charger.c 负责
-    //   - 电量 >= 95% 时由这里接管，绿灯常亮表示已充满
-    //   - 电量 < 95% 时清掉残留的电池状态，不占灯，避免和 charger 抢
+    //   - 插线红灯 1Hz x5、以及"检测不到电池 / >=90%"的 3 秒绿灯
+    //     全部由 unit60_charger.c 负责
+    //   - 充满之后没有任何提示，这里只清掉自己占的电池状态，把灯让出去
     if (zmk_usb_is_powered()) {
-        if (get_local_battery_level() >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL) {
-            struct animation_state full_pat = {0};
-            full_pat.type = ANIM_STATIC;
-            full_pat.start_color = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_FULL;
-
-            int full_ret = set_status_led(STATUS_BATTERY,
-                                          CONFIG_RGBLED_WIDGET_BATTERY_COLOR_FULL, 0, true);
-            uint8_t full_led = get_primary_led_for_status(STATUS_BATTERY);
-            if (full_ret == 0 && full_led < CONFIG_RGBLED_WIDGET_LED_COUNT) {
-                set_led_pattern(full_led, &full_pat);
-            }
-            LOG_INF("USB powered, battery >= %d%%, green solid",
-                    CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL);
-            return full_ret;
-        }
-        /* 充电中未满：释放电池状态（只清自己占的灯），交给 charger */
         ws2812_clear_status_led(STATUS_BATTERY);
         return 0;
     }
