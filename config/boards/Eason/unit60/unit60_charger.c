@@ -5,20 +5,18 @@
  *
  * unit60 电源/充电指示（WS2812 单灯，与 zmk-rgbled-widget 共享）
  *
- * 指示逻辑（2026-12-11 第三版）:
+ * 指示逻辑（2026-12-13 第四版）:
  *
  *   1. 插 USB（充电 或 纯有线模式）:
  *        红灯 1Hz 闪 5 次（亮500ms/灭500ms，共 5 秒）→ 熄灭
  *   2. 红闪结束:
- *        交还灯权，调 unit60_led_refresh_base() 把底面（充满绿/层色）铺回来
+ *        熄灭并交还灯权，不做任何"满电/充满"提示
  *   3. 拔 USB:
  *        立即熄灭并交还
  *   4. 电池供电:
  *        charger 不写灯。低电量（<=20%）红灯常亮由 rgbled_widget 负责。
  *
- * "充满绿常亮"不在这里做，见 unit60_full_charge.c：
- * 它是一个最低优先级的背景色，Caps / FN / 蓝牙都能盖掉它，
- * 盖完之后自动恢复常亮。
+ * 没有绿灯：充满、满电、纯有线都不点灯。
  *
  * 与 widget 的仲裁:
  *   unit60_charger_led_owned() 返回 true 时（红闪窗口），
@@ -44,7 +42,6 @@
 #include <zmk/usb.h>
 #include <zmk/battery.h>
 #include <drivers/ext_power.h>
-#include <zmk_rgbled_widget/widget.h>
 
 LOG_MODULE_REGISTER(unit60_charger, LOG_LEVEL_INF);
 
@@ -136,8 +133,6 @@ static void go_idle(void)
 	current_state = STATE_IDLE;
 	state_ticks = 0;
 	apply_color(0, 0, 0);
-	/* 灯权交还：把底面刷回来（充满绿 / 层色），否则会停在最后那帧黑色 */
-	unit60_led_refresh_base();
 }
 
 /**
