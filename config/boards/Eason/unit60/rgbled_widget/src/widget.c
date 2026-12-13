@@ -1,6 +1,5 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
-#include <zephyr/drivers/led.h>
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <errno.h>
@@ -124,22 +123,6 @@ struct led_state {
 #endif
 
 
-#if LED
-#define LED_GPIO_NODE_ID DT_COMPAT_GET_ANY_STATUS_OKAY(gpio_leds)
-BUILD_ASSERT(DT_NODE_EXISTS(DT_ALIAS(led_red)),
-             "An alias for a red LED is not found for RGBLED_WIDGET");
-BUILD_ASSERT(DT_NODE_EXISTS(DT_ALIAS(led_green)),
-             "An alias for a green LED is not found for RGBLED_WIDGET");
-BUILD_ASSERT(DT_NODE_EXISTS(DT_ALIAS(led_blue)),
-             "An alias for a blue LED is not found for RGBLED_WIDGET");
-// GPIO-based LED device and indices of red/green/blue LEDs inside its DT node
-static const struct device *led_dev = DEVICE_DT_GET(LED_GPIO_NODE_ID);
-static const uint8_t rgb_idx[] = {DT_NODE_CHILD_IDX(DT_ALIAS(led_red)),
-                                  DT_NODE_CHILD_IDX(DT_ALIAS(led_green)),
-                                  DT_NODE_CHILD_IDX(DT_ALIAS(led_blue))};
-#endif
-
-
 
 BUILD_ASSERT(!(SHOW_LAYER_CHANGE && SHOW_LAYER_COLORS),
              "CONFIG_RGBLED_WIDGET_SHOW_LAYER_CHANGE and CONFIG_RGBLED_WIDGET_SHOW_LAYER_COLORS "
@@ -183,13 +166,6 @@ static const uint8_t layer_color_idx[] = {
     LOG_INF("Battery level %d, blinking %s", battery_level,                                        \
             color_names[CONFIG_RGBLED_WIDGET_BATTERY_COLOR_##color_label])
 
-// a blink work item as specified by the color and duration
-struct blink_item {
-    uint8_t color;
-    uint16_t duration_ms;
-    uint16_t sleep_ms;
-};
-
 // flag to indicate whether the initial boot up sequence is complete
 static bool initialized = false;
 
@@ -216,12 +192,10 @@ static uint8_t get_local_battery_level(void) {
 }
 #endif
 
-// track current color for persistent indicators (layer color)
-uint8_t led_current_color = 0;
+// 当前层色（持久指示用）
 uint8_t led_layer_color = 0;
 
 // low-level method to control the LED
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
 
 #   define WS2812_NODE DT_ALIAS(status_ws2812)
 #   define RGB_NODE_ID DT_COMPAT_GET_ANY_STATUS_OKAY(worldsemi_ws2812_spi)
@@ -262,11 +236,6 @@ static const struct device *ws2812_dev = DEVICE_DT_GET(WS2812_NODE);
 #endif
 #ifndef CONFIG_RGBLED_WIDGET_BRIGHTNESS
 #define CONFIG_RGBLED_WIDGET_BRIGHTNESS 64
-#endif
-
-// ==================== battery charging color ====================
-#ifndef CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CHARGING
-#define CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CHARGING 2 // 默认绿色
 #endif
 
 // ==================== BT channel color ====================
@@ -1236,22 +1205,6 @@ static void renew_shared_led_timeouts(void) {
     schedule_led_update();
 }
 
-// Enhanced set_rgb_leds function with multi-LED support
-static void set_rgb_leds(uint8_t color, uint16_t duration_ms) {
-    k_mutex_lock(&ws2812_mutex, K_FOREVER);
-    for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-        color_index_to_rgb(color, &led_colors[i]);
-        led_states[i].current_color = color;
-    }
-    ws2812_update_strip_locked();
-    k_mutex_unlock(&ws2812_mutex);
-
-    if (duration_ms > 0) {
-        k_sleep(K_MSEC(duration_ms));
-    }
-    led_current_color = color;
-}
-
 int ws2812_set_status_led(enum status_type status_type, uint8_t color_idx, 
                          uint16_t duration_ms, bool persistent) {
     return set_status_led(status_type, color_idx, duration_ms, persistent);
@@ -1287,77 +1240,11 @@ void ws2812_update_animations(void) {
 #endif
 }
 
-#else // !IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812) - use GPIO LEDs
-
-// GPIO LED implementation (backward compatible)
-static void set_rgb_leds(uint8_t color, uint16_t duration_ms) {
-#if LED
-    for (uint8_t pos = 0; pos < 3; pos++) {
-        uint8_t bit = BIT(pos);
-        if ((bit & led_current_color) != (bit & color)) {
-            // bits are different, so we need to change one
-            if (bit & color) {
-                led_on(led_dev, rgb_idx[pos]);
-            } else {
-                led_off(led_dev, rgb_idx[pos]);
-            }
-        }
-    }
-#endif
-    if (duration_ms > 0) {
-        k_sleep(K_MSEC(duration_ms));
-    }
-    led_current_color = color;
-}
-#endif
-
-// Define message queue of blink work items, processed by the compatibility thread.
-K_MSGQ_DEFINE(led_msgq, sizeof(struct blink_item), 16, 1);
-
 static void indicate_connectivity_internal(void) {
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
     // Use enhanced connectivity indication for WS2812
     indicate_connectivity_ws2812();
     return;
-#else
-    // Original implementation for GPIO LEDs and simple WS2812
-    struct blink_item blink = {.duration_ms = CONFIG_RGBLED_WIDGET_CONN_BLINK_MS};
-
-#if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-    switch (zmk_endpoint_get_selected().transport) {
-    case ZMK_TRANSPORT_USB:
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_CONN_SHOW_USB)
-        LOG_INF("USB connected, blinking %s", color_names[CONFIG_RGBLED_WIDGET_CONN_COLOR_USB]);
-        blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_USB;
-        break;
-#endif
-    default: // ZMK_TRANSPORT_BLE
-#if IS_ENABLED(CONFIG_ZMK_BLE)
-        uint8_t profile_index = zmk_ble_active_profile_index();
-        if (zmk_ble_active_profile_is_connected()) {
-            LOG_CONN_CENTRAL(profile_index, "connected", CONNECTED);
-            blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_CONNECTED;
-        } else if (zmk_ble_active_profile_is_open()) {
-            LOG_CONN_CENTRAL(profile_index, "open", ADVERTISING);
-            blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_ADVERTISING;
-        } else {
-            LOG_CONN_CENTRAL(profile_index, "not connected", DISCONNECTED);
-            blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_DISCONNECTED;
-        }
-#endif
-        break;
-    }
-#elif IS_ENABLED(CONFIG_ZMK_SPLIT_BLE)
-    if (zmk_split_bt_peripheral_is_connected()) {
-        LOG_CONN_PERIPHERAL("connected", CONNECTED);
-        blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_CONNECTED;
-    } else {
-        LOG_CONN_PERIPHERAL("not connected", DISCONNECTED);
-        blink.color = CONFIG_RGBLED_WIDGET_CONN_COLOR_DISCONNECTED;
-    }
-#endif
-
-    k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
 #endif // Enhanced vs original
 }
 
@@ -1389,78 +1276,7 @@ ZMK_SUBSCRIPTION(led_output_listener, zmk_split_peripheral_status_changed);
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
-static inline uint8_t get_battery_color(uint8_t battery_level) {
-    if (battery_level == 0) {
-        LOG_INF("Battery level undetermined (zero), blinking %s",
-                color_names[CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MISSING]);
-        return CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MISSING;
-    }
-    if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_HIGH) {
-        LOG_BATTERY(battery_level, HIGH);
-        return CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
-    }
-    if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
-        LOG_BATTERY(battery_level, MEDIUM);
-        return CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
-    }
-    LOG_BATTERY(battery_level, LOW);
-    return CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
-}
-
-void indicate_battery(void) {
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
-    // Use enhanced battery indication for WS2812
-    indicate_battery_enhanced();
-    return;
-#else
-    // Original implementation for GPIO LEDs and simple WS2812
-    struct blink_item blink = {.duration_ms = CONFIG_RGBLED_WIDGET_BATTERY_BLINK_MS};
-    int retry = 0;
-
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_BATTERY_SHOW_SELF) ||                                          \
-    IS_ENABLED(CONFIG_RGBLED_WIDGET_BATTERY_SHOW_PERIPHERALS)
-    uint8_t battery_level = zmk_battery_state_of_charge();
-    while (battery_level == 0 && retry++ < 10) {
-        k_sleep(K_MSEC(100));
-        battery_level = zmk_battery_state_of_charge();
-    };
-
-    blink.color = get_battery_color(battery_level);
-    k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
-#endif
-
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_BATTERY_SHOW_PERIPHERALS) ||                                   \
-    IS_ENABLED(CONFIG_RGBLED_WIDGET_BATTERY_SHOW_ONLY_PERIPHERALS)
-    for (uint8_t i = 0; i < ZMK_SPLIT_BLE_PERIPHERAL_COUNT; i++) {
-        uint8_t peripheral_level;
-#if __has_include(<zmk/split/central.h>)
-        int ret = zmk_split_central_get_peripheral_battery_level(i, &peripheral_level);
-#else
-        int ret = zmk_split_get_peripheral_battery_level(i, &peripheral_level);
-#endif
-        if (ret == 0) {
-            retry = 0;
-            while (peripheral_level == 0 && retry++ < (CONFIG_RGBLED_WIDGET_BATTERY_BLINK_MS +
-                                                       CONFIG_RGBLED_WIDGET_INTERVAL_MS) /
-                                                          100) {
-                k_sleep(K_MSEC(100));
-#if __has_include(<zmk/split/central.h>)
-                zmk_split_central_get_peripheral_battery_level(i, &peripheral_level);
-#else
-                zmk_split_get_peripheral_battery_level(i, &peripheral_level);
-#endif
-            }
-
-            LOG_INF("Got battery level for peripheral %d:", i);
-            blink.color = get_battery_color(peripheral_level);
-            k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
-        } else {
-            LOG_ERR("Error looking up battery level for peripheral %d", i);
-        }
-    }
-#endif
-#endif // Enhanced vs original
-}
+void indicate_battery(void) { indicate_battery_enhanced(); }
 
 static int led_battery_listener_cb(const zmk_event_t *eh) {
     if (!initialized) {
@@ -1516,20 +1332,6 @@ static int led_battery_listener_cb(const zmk_event_t *eh) {
         indicate_battery();
     }
 
-        // check if we are in critical battery levels at state change, blink if we are
-    if (bat_ev != NULL && !is_charging) {
-        uint8_t battery_level = bat_ev->state_of_charge;
-
-        if (battery_level > 0 && battery_level <= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_CRITICAL) {
-            LOG_BATTERY(battery_level, CRITICAL);
-
-            struct blink_item blink = {.duration_ms = CONFIG_RGBLED_WIDGET_BATTERY_BLINK_MS,
-                                       .color = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CRITICAL};
-            LOG_DBG("send a battery blink item from msgq, color %d, duration %d, bat level %d", 
-                    blink.color, blink.duration_ms, battery_level);
-            k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
-        }
-    }
     return 0;
 }
 
@@ -1617,10 +1419,6 @@ void update_layer_color(void) {
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
     set_status_led(STATUS_LAYER, led_layer_color, 0, true);
     LOG_INF("Setting enhanced layer color to %s for layer %d", color_names[led_layer_color], index);
-#else
-    struct blink_item color = {.color = led_layer_color};
-    LOG_INF("Setting layer color to %s for layer %d", color_names[led_layer_color], index);
-    k_msgq_put(&led_msgq, &color, K_NO_WAIT);
 #endif
 }
 
@@ -1647,7 +1445,6 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
     switch (ev->state) {
     case ZMK_ACTIVITY_ACTIVE:
         LOG_INF("Activity ACTIVE, restoring LED state");
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
         // Restore layer color and refresh status indicators
 #if SHOW_LAYER_COLORS
         update_layer_color();
@@ -1655,9 +1452,6 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
         indicate_connectivity();
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
         indicate_battery();
-#endif
-#else
-        set_rgb_leds(led_layer_color, 0);
 #endif
         break;
     case ZMK_ACTIVITY_IDLE:
@@ -1668,7 +1462,6 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
         }
         LOG_INF("Activity %s, turning off LEDs and ext_power",
                 ev->state == ZMK_ACTIVITY_IDLE ? "IDLE" : "SLEEP");
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
         if (led_timeout_work_ready) {
             k_work_cancel_delayable(&led_timeout_work);
         }
@@ -1694,9 +1487,6 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
             LOG_INF("ext_power OFF (activity state change)");
         }
         k_mutex_unlock(&ws2812_mutex);
-#else
-        set_rgb_leds(0, 0);
-#endif
         break;
     }
     return 0;
@@ -1721,29 +1511,8 @@ ZMK_SUBSCRIPTION(led_position_listener, zmk_position_state_changed);
 
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 void indicate_layer(void) {
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
-    // Use enhanced layer indication with sharing support
+    // Enhanced layer indication with sharing support
     indicate_layer_enhanced(true); // Enable sharing for backward compatibility
-    return;
-#else
-    // Original implementation for GPIO LEDs and simple WS2812
-    uint8_t index = zmk_keymap_highest_layer_active();
-    static const struct blink_item blink = {.duration_ms = CONFIG_RGBLED_WIDGET_LAYER_BLINK_MS,
-                                            .color = CONFIG_RGBLED_WIDGET_LAYER_COLOR,
-                                            .sleep_ms = CONFIG_RGBLED_WIDGET_LAYER_BLINK_MS};
-    static const struct blink_item last_blink = {.duration_ms = CONFIG_RGBLED_WIDGET_LAYER_BLINK_MS,
-                                                 .color = CONFIG_RGBLED_WIDGET_LAYER_COLOR};
-    LOG_INF("Blinking %d times %s for layer change", index,
-            color_names[CONFIG_RGBLED_WIDGET_LAYER_COLOR]);
-
-    for (int i = 0; i < index; i++) {
-        if (i < index - 1) {
-            k_msgq_put(&led_msgq, &blink, K_NO_WAIT);
-        } else {
-            k_msgq_put(&led_msgq, &last_blink, K_NO_WAIT);
-        }
-    }
-#endif // Enhanced vs original
 }
 #endif // !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 
@@ -1794,22 +1563,17 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
     }
 
     while (true) {
-        struct blink_item blink = {0, 0, 0};
-        
         bool is_active = false;
-        bool has_lit_led = false;    // 记录是否有灯亮着
+        bool has_lit_led = false; // 记录是否有灯亮着
 
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
         for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-            if (led_states[i].anim.type != ANIM_STATIC ||
-                led_states[i].share_end_time > 0) {
+            if (led_states[i].anim.type != ANIM_STATIC || led_states[i].share_end_time > 0) {
                 is_active = true;
             }
             if (led_states[i].current_color != 0) {
                 has_lit_led = true;
             }
         }
-#endif
 
         // ===== 看门狗逻辑：无动画且黑屏时，倒数断电 =====
         if (ext_power_dev && CONFIG_RGBLED_WIDGET_EXT_POWER_TIMEOUT_MS > 0) {
@@ -1820,49 +1584,15 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
                 k_work_cancel_delayable(&ext_power_off_work);
             } else {
                 if (ext_power_is_on && k_work_delayable_remaining_get(&ext_power_off_work) == 0) {
-                    k_work_reschedule(&ext_power_off_work, K_MSEC(CONFIG_RGBLED_WIDGET_EXT_POWER_TIMEOUT_MS));
+                    k_work_reschedule(&ext_power_off_work,
+                                      K_MSEC(CONFIG_RGBLED_WIDGET_EXT_POWER_TIMEOUT_MS));
                 }
             }
         }
         // =======================================================
 
-        k_timeout_t tick_rate;
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
-        // WS2812 deadlines are scheduled by led_timeout_work, never polled here.
-        tick_rate = K_FOREVER;
-#else
-        tick_rate = is_active ? K_MSEC(CONFIG_RGBLED_WIDGET_ANIMATION_TICK_MS) : K_MSEC(1000);
-#endif
-        int result_code = k_msgq_get(&led_msgq, &blink, tick_rate);
-
-        if (result_code == 0) {
-            LOG_DBG("LED message: color=%d, duration=%d, sleep=%d", blink.color,
-                    blink.duration_ms, blink.sleep_ms);
-            if (blink.duration_ms > 0) {
-                LOG_DBG("Got a blink item from msgq, color %d, duration %d", blink.color, blink.duration_ms);
-            
-                // 1. 闪烁前的分离（制造断层感）
-                if (blink.color == led_current_color && blink.color > 0) {
-                    set_rgb_leds(0, CONFIG_RGBLED_WIDGET_INTERVAL_MS);
-                }
-
-                // 2. 点亮指定颜色，并保持 duration_ms 时长
-                set_rgb_leds(blink.color, blink.duration_ms);
-                
-                // 3. 【修复常亮】去除原来的宏限制，强制在闪烁结束后恢复底色
-                if (blink.color == led_layer_color && blink.color > 0) {
-                    set_rgb_leds(0, CONFIG_RGBLED_WIDGET_INTERVAL_MS);
-                }
-
-                // 恢复为键盘层级颜色（如果没有开启层级颜色功能，led_layer_color 默认为 0，即安全熄灭）
-                set_rgb_leds(led_layer_color, blink.sleep_ms > 0 ? blink.sleep_ms : CONFIG_RGBLED_WIDGET_INTERVAL_MS);
-
-            } else {
-                // 如果是一个持久化颜色（duration = 0），则直接点亮不熄灭
-                LOG_DBG("Got a fix color item from msgq, color %d", blink.color);
-                set_rgb_leds(blink.color, 0);
-            }
-        }
+        // 动画与超时全部由 led_timeout_work 调度，这里只做电源看门狗轮询
+        k_sleep(K_MSEC(500));
     }
 }
 

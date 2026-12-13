@@ -186,19 +186,6 @@ config RGBLED_WIDGET_BATTERY_LEVEL_HIGH
     int "High battery level percentage"
     default 80
 
-config RGBLED_WIDGET_BATTERY_LEVEL_FULL
-    int "Battery level treated as fully charged"
-    default 90
-    help
-      Charger uses this as the "already full" threshold: when you plug in
-      USB with soc >= this value, it shows a 3 second green and then goes
-      dark. Charging to full shows no indication at all.
-
-config RGBLED_WIDGET_BATTERY_COLOR_FULL
-    int "Color shown for the 3 second full/no-battery notice"
-    range 0 7
-    default $(COLOR_GREEN)
-
 config RGBLED_WIDGET_BATTERY_LEVEL_LOW
     int "Low battery level percentage"
     default 20
@@ -227,27 +214,9 @@ config RGBLED_WIDGET_BATTERY_COLOR_CRITICAL
     range 0 7
     default $(COLOR_RED)
 
-config RGBLED_WIDGET_BATTERY_COLOR_MISSING
-    int "Color for battery not detected, or peripheral disconnected"
-    range 0 7
-    default $(COLOR_MAGENTA)
-
-config RGBLED_WIDGET_BATTERY_COLOR_CHARGING
-    int "Color for battery charging"
-    range 0 7
-    default $(COLOR_GREEN)
-
 # Connectivity indicator settings
-config RGBLED_WIDGET_CONN_BLINK_MS
-    int "Duration of BLE connection status blink in ms"
-    default RGBLED_WIDGET_OUTPUT_BLINK_MS
-
 config RGBLED_WIDGET_CONN_SHOW_USB
     bool "Show USB indicator instead of BLE status if it has priority"
-
-config RGBLED_WIDGET_OUTPUT_BLINK_MS  # DEPRECATED, do not use
-    int
-    default 1000
 
 
 config RGBLED_WIDGET_CONN_COLOR_CONNECTED
