@@ -237,6 +237,8 @@ zmk-eason60-rev_e/
 - FN 层白色常亮（按住亮、松开灭），Caps Lock 黄色常亮
 - 电量 ≤20% 红色常亮，>20% 不显示颜色
 
+**已裁掉的旧后端（2026-12-13）：** 原 fork 里有整套 GPIO 三色灯实现、blink 消息队列（`led_msgq` + `led_process_thread` 消费循环）、一次性闪烁播报路径和对应的 Kconfig 项。本板只有一颗 WS2812，这些分支永远走不到，已全部删除；`led_process_thread` 现在只保留 WS2812 外部电源看门狗（每 500ms 轮询，全黑 15 秒关 `ext-power`）。
+
 ## 编译和刷入
 
 ### GitHub Actions 编译
@@ -294,13 +296,22 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-13 清理无用代码
+
+- **删掉 GPIO 三色灯后端**：`set_rgb_leds()`（GPIO 版）、`LED_GPIO_NODE_ID`、`led_dev`、`rgb_idx`、`led_current_color`、`<zephyr/drivers/led.h>` 全部移除；本板固定 WS2812，`CONFIG_RGBLED_WIDGET_WS2812` 的 `#else` 分支已被清空并整体去壳
+- **删掉 blink 消息队列**：`struct blink_item`、`K_MSGQ_DEFINE(led_msgq)`、`led_process_thread` 里的消费循环（原 `k_msgq_get(..., K_FOREVER)` 永远不会被喂数据）、`indicate_connectivity_internal` / `indicate_battery` / `indicate_layer` / `update_layer_color` 里的旧投递路径
+- **删掉一次性的临界电量脉冲**：`battery_level <= 5%` 的 msgq 播报是死路径（同一状态已经由持久红灯覆盖），一并移除
+- **`led_process_thread` 瘦身为看门狗**：只做 WS2812 外部电源判断，`k_sleep(500ms)` 轮询
+- **删掉失效 Kconfig**：`BATTERY_LEVEL_FULL`、`BATTERY_COLOR_FULL`、`BATTERY_COLOR_MISSING`、`BATTERY_COLOR_CHARGING`、`CONN_BLINK_MS`、`OUTPUT_BLINK_MS`（含 defconfig 里对应的赋值），以及未被任何文件引用的 `rgbled_widget/Kconfig` 副本
+- 净减 800 余行，Actions 构建通过（run `49062562665`）
+
 ### 2026-12-13 删除满电绿灯：只保留插线红闪 5 次
 
 - **删除模块** `unit60_full_charge.c`（背景层方案整体作废），`CMakeLists.txt` 同步移除
 - **widget 回滚**：移除 `STATUS_BACKGROUND`、`led_background_color`、`unit60_led_refresh_base()`、`unit60_led_set_background()`、idle 的"背景不熄灯"例外、`update_layer_color()` 的背景分支；Caps 关闭恢复为铺层色
 - **charger 只留红闪**：状态机只剩 `IDLE` / `PLUGIN_BLINK`，不再读电量、不再判满，闪完写黑交还
 - **结果**：插线（任意电量、含满电、含纯有线）只有红闪 5 下，之后全黑；充电全程与充满后都不亮任何灯
-- 绿色索引仍保留在 LUT 中但无人使用；`CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_FULL` 保留但已无使用者
+- 绿色索引仍保留在 LUT 中但无人使用；`BATTERY_LEVEL_FULL` / `BATTERY_COLOR_FULL` 已随后续清理删除
 
 ### 2026-12-11 充满绿改成"背景色"：常亮但可被 Caps/FN/蓝牙覆盖
 
@@ -316,7 +327,7 @@ zmk-eason60-rev_e/
 
 - 电池供电下 `battery_level == 0` 原来走 `BATTERY_COLOR_MISSING`（洋红，1Hz 闪），现在直接 `ws2812_clear_status_led(STATUS_BATTERY)` 释放灯位，**不亮**
 - 关键是不能让它掉进 `<= CRITICAL(5%)` 分支：删掉入口判断后 0 会被当成 5% 以下，变成红灯常亮误报低电，所以单独提前 return
-- `CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MISSING` 保留在 Kconfig 里（无动画的那条老路径还在用），WS2812 路径已不再引用
+- `CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MISSING` 当时还给旧路径留着，2026-12-13 清理时已连同旧路径一起删除
 
 ### 2026-12-13 灯效现状（通俗版，看这一节就够）
 
