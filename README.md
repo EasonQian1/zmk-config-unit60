@@ -296,9 +296,15 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-14 修复关闭 underglow 后的构建失败（LED_STRIP 被连带关闭）
+
+- 失败原因：ZMK 的 `ZMK_RGB_UNDERGLOW` 会 `select LED_STRIP`，把它关成 n 之后 `CONFIG_LED_STRIP` 一起没了，而 widget 里 `led_strip_update_rgb()` / `DEVICE_DT_GET(status_ws2812)` 依赖这个框架，编译链接直接失败
+- 处理：defconfig 显式加 `CONFIG_LED_STRIP=y`；WS2812 SPI 驱动本来就由 DT 的 `worldsemi,ws2812-spi` 节点自动选中（`CONFIG_WS2812_STRIP_SPI` 默认 y），无需再写
+- 同时删掉 `CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER` / `ON_START` 两行：它们在 `if ZMK_RGB_UNDERGLOW` 块内，underglow 关闭后已无意义
+
 ### 2026-12-14 关闭 underglow：这颗灯只做指示，不开放用户调色
 
-- `CONFIG_ZMK_RGB_UNDERGLOW=n`、`CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER=n`，overlay 里删掉 `chosen { zmk,underglow = &led_strip; }`
+- `CONFIG_ZMK_RGB_UNDERGLOW=n`，overlay 里删掉 `chosen { zmk,underglow = &led_strip; }`
 - 移除 `unit60.zmk.yml` 的 `underglow` 特性声明、`Kconfig.defconfig` 里的 underglow 默认值、keymap 的 `<dt-bindings/zmk/rgb.h>`
 - 结果：全固件只有 `rgbled_widget` + `unit60_charger` 两处写这颗 WS2812，不存在第二套灯效线程，也没有任何键能改灯效
 

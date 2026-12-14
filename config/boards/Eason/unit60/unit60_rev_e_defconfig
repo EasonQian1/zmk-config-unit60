@@ -21,8 +21,10 @@ CONFIG_GPIO=y
 # Underglow 关闭：这颗 WS2812 只做状态指示（widget + charger 独占），
 # 不注册 zmk,underglow，也不开放任何 rgb 键位，避免第二套灯效线程抢同一颗灯
 CONFIG_ZMK_RGB_UNDERGLOW=n
-CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER=n
-CONFIG_ZMK_RGB_UNDERGLOW_ON_START=n
+# 关掉 underglow 会连带丢掉它 select 的 LED_STRIP（widget 用的 led_strip_update_rgb 就没实现，
+# 链接报 undefined reference）。这里显式打开 led_strip 框架，驱动仍由 DT 里的
+# worldsemi,ws2812-spi 节点自动选中（CONFIG_WS2812_STRIP_SPI 默认 y）。
+CONFIG_LED_STRIP=y
 
 # Enable pinctrl
 CONFIG_PINCTRL=y
