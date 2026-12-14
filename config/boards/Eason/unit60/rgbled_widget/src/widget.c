@@ -1417,10 +1417,10 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
     bool caps_on = (ev->indicators & ZMK_LED_CAPSLOCK_BIT) != 0;
     caps_lock_on = caps_on;
 
-    /* 蓝牙提示（连接 5s 蓝常亮 / 广播 20s 蓝闪）期间用户按了 Caps：
-     * 立刻取消蓝牙占位，不要等它超时——否则按键没反馈。
-     * 取消后按 Caps 真实状态走：开=黄灯，关=不亮（回层色，Base 层是黑）。 */
-    ws2812_clear_status_led(STATUS_CONNECTIVITY);
+    /* 蓝牙提示（连接 5s 蓝常亮 / 广播 20s 蓝闪）期间按 Caps：灯不动。
+     * 这里只更新 caps_lock_on，不去抢灯——蓝灯优先级更高，set_status_led 会被
+     * 仲裁拒绝，蓝灯照原节奏走完；提示结束后 return_shared_led() 会按
+     * caps_lock_on 把黄灯补回来（Caps 关闭则保持层色/黑）。 */
     
     uint8_t caps_led = CONFIG_RGBLED_WIDGET_CAPSLOCK_LED_INDEX;
     struct animation_state pattern = {0};
