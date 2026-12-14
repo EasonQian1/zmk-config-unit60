@@ -681,9 +681,7 @@ static int indicate_connectivity_ws2812(void) {
          * 否则会下发一个黑色 conn 状态、以 PRIORITY_CONNECTION_CHANGE 占用 2.5 秒，
          * 这期间 FN 层（PRIORITY_LAYER_CHANGE）被拒写，白灯出不来。 */
         ws2812_clear_status_led(STATUS_CONNECTIVITY);
-#if SHOW_LAYER_COLORS
-        update_layer_color();
-#endif
+        restore_local_status();
         return 0;
 #endif
         break;
@@ -1389,39 +1387,6 @@ static int led_battery_listener_cb(const zmk_event_t *eh) {
         last_valid_battery_level = bat_ev->state_of_charge;
     }
 #endif
-    // ==================== 新增：EMA 低通滤波平滑监听 ====================
-    #if IS_ENABLED(CONFIG_ZMK_SPLIT) && !IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-        static float smoothed_battery = -1.0f;       
-        static uint8_t last_notified_level = 0;      
-        
-        if (bat_ev != NULL) {
-            uint8_t current_level = bat_ev->state_of_charge;
-            
-            if (!is_charging) {
-                if (smoothed_battery < 0.0f) {
-                    smoothed_battery = (float)current_level;
-                    last_notified_level = current_level;
-                } else {
-                    smoothed_battery = (smoothed_battery * 0.9f) + ((float)current_level * 0.1f);
-                }
-                
-                uint8_t display_level = (uint8_t)(smoothed_battery + 0.5f);
-                
-                if (display_level == last_notified_level) {
-                    return 0; 
-                }
-                
-                last_notified_level = display_level;
-                bat_ev->state_of_charge = display_level; 
-            } else {
-                // 【充电状态】：允许数据随充电上涨，并同步内部 EMA 记忆
-                smoothed_battery = (float)current_level;
-                last_notified_level = current_level;
-            }
-        }
-    #endif
-    // ===================================================================
-
 
     /*
      * USB 插拔、充电中、以及电池供电下的电量变化都要重新评估。
@@ -1492,19 +1457,8 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
         
         // 只有当前 LED 真的是由 CapsLock 控制时，才把底面重新铺一遍
         if (was_showing_caps) {
-            /* charger 正在红闪时不能直接写 SPI，否则会把红灯打成黄色 */
-            if (!unit60_charger_led_owned()) {
-                pattern.type = ANIM_STATIC;
-                pattern.start_color = led_layer_color;
-                set_led_pattern(caps_led, &pattern);
-            }
-
-            // 【新增找回逻辑】：大写关闭后，如果依然插着数据线，主动唤醒充电指示灯
-  #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
-            if (zmk_usb_is_powered() && zmk_battery_state_of_charge() < 99) {
-                indicate_battery(); 
-            }
-  #endif
+            /* 走统一的补灯路径：按当前层重新算颜色，charger 独占时自然被挡住 */
+            restore_local_status();
         }
         LOG_INF("Caps Lock is OFF, returning LED %d to layer color", caps_led);
     }
@@ -1724,6 +1678,12 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
 
         // ===== 看门狗逻辑：无动画且黑屏时，倒数断电 =====
         if (ext_power_dev && CONFIG_RGBLED_WIDGET_EXT_POWER_TIMEOUT_MS > 0) {
+            /* charger 会直接开关 ext_power，本地标志可能已经过期；
+             * 每轮以实际电源状态为准，否则空闲时可能一直不断电。 */
+            int power_state = ext_power_get(ext_power_dev);
+            if (power_state >= 0) {
+                ext_power_is_on = power_state != 0;
+            }
             if (unit60_charger_led_owned()) {
                 /* charger 正在用灯，别把 WS2812 供电掐掉 */
                 k_work_cancel_delayable(&ext_power_off_work);
