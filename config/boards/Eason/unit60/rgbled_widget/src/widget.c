@@ -1486,10 +1486,12 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
     case ZMK_ACTIVITY_ACTIVE:
         LOG_INF("Activity ACTIVE, restoring LED state");
         // Restore layer color and refresh status indicators
+        // 注意：这里不调 indicate_connectivity()。蓝牙 5s 常亮 / 20s 广播闪
+        // 只应该由"实际连接状态变化、切换通道"触发；每次从 60s 空闲唤醒都重放
+        // 5 秒蓝灯会把按键后的层色（尤其 FN 白灯）压住，属于噪声。
 #if SHOW_LAYER_COLORS
         update_layer_color();
 #endif
-        indicate_connectivity();
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
         indicate_battery();
 #endif
