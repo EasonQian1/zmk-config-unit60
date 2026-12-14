@@ -1513,15 +1513,27 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
     switch (ev->state) {
     case ZMK_ACTIVITY_ACTIVE:
         LOG_INF("Activity ACTIVE, restoring LED state");
-        // Restore layer color and refresh status indicators
-        // 注意：这里不调 indicate_connectivity()。蓝牙 5s 常亮 / 20s 广播闪
-        // 只应该由"实际连接状态变化、切换通道"触发；每次从 60s 空闲唤醒都重放
-        // 5 秒蓝灯会把按键后的层色（尤其 FN 白灯）压住，属于噪声。
-#if SHOW_LAYER_COLORS
-        update_layer_color();
-#endif
+        /* 唤醒本身不点灯：没有明确指令（Caps / 层 / 低电）时保持熄灭。
+         * - 低电红：indicate_battery() 内部自己判断，>20% 或 USB 供电时什么都不画
+         * - 层色：只在唤醒这一刻确实有非 Base 层被按住时才铺（例如就是按 FN 唤醒的）；
+         *   正常的层切换由 zmk_layer_state_changed 监听器负责，不在这里抢先画
+         * - Caps 黄：不在唤醒时补，必须由用户按 Caps 触发（避免"没动作灯自己亮"）
+         * - 蓝牙蓝：本来就不在唤醒时重放
+         */
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
         indicate_battery();
+#endif
+#if SHOW_LAYER_COLORS
+        if (zmk_keymap_highest_layer_active() > 0) {
+            update_layer_color();
+        }
+#endif
+        /* Caps 在进入空闲前是打开态：唤醒后补回黄灯（重启前状态不能丢）。
+         * Caps 本来就是关的，这里什么都不做——没有指令不点灯。 */
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+        if (caps_lock_on) {
+            set_status_led(STATUS_CAPSLOCK, CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR, 0, true);
+        }
 #endif
         break;
     case ZMK_ACTIVITY_IDLE:
@@ -1604,6 +1616,13 @@ void ws2812_resync_after_charger(void) {
         return;
     }
 
+    /* 空闲/休眠中不要重铺：charger 红闪跑完可能正好落在 60s 空闲之后，
+     * 这里若无条件重绘，会把刚被清掉的层色/低电红又点亮，且再没有事件来关它。 */
+    if (current_activity_state != ZMK_ACTIVITY_ACTIVE) {
+        LOG_DBG("Skip resync: activity state %d", current_activity_state);
+        return;
+    }
+
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
     indicate_battery();
 #endif
@@ -1676,6 +1695,28 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
         // =======================================================
 
         // 动画与超时全部由 led_timeout_work 调度，这里只做电源看门狗轮询
+
+#if IS_ENABLED(CONFIG_ZMK_BLE) &&                                                            \
+    (!IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+        /* ZMK 只在"切换通道"时给事件，链路真正连上/断开没有事件源。
+         * 不补这一层的话，在广播闪 20s 期间连上主机，蓝灯会继续闪到 20s 结束；
+         * 这里 500ms 轮询链路状态，变化时补一次标准指示（连上=蓝常亮5s，断开=灭）。 */
+        {
+            static bool ble_link_known = false;
+            static bool ble_link_last = false;
+            bool ble_link_now =
+                (zmk_endpoint_get_selected().transport != ZMK_TRANSPORT_USB) &&
+                zmk_ble_active_profile_is_connected();
+
+            if (ble_link_known && initialized &&
+                current_activity_state == ZMK_ACTIVITY_ACTIVE && ble_link_now != ble_link_last) {
+                indicate_connectivity();
+            }
+            ble_link_known = true;
+            ble_link_last = ble_link_now;
+        }
+#endif
+
         k_sleep(K_MSEC(500));
     }
 }
