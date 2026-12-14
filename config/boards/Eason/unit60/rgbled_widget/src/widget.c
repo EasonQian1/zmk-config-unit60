@@ -954,7 +954,7 @@ static void ws2812_strip_init(void) {
         led_colors[i] = (struct led_rgb){0, 0, 0};
         led_states[i].current_color = 0;
         led_states[i].base_color = 0;
-        led_states[i].status_type = 0;
+        led_states[i].status_type = STATUS_CUSTOM;
         led_states[i].priority = PRIORITY_AMBIENT;
         led_states[i].is_shared = false;
         led_states[i].is_persistent = false;
@@ -1764,6 +1764,15 @@ extern void led_init_thread(void *d0, void *d1, void *d2) {
 #endif // SHOW_LAYER_COLORS
 
     initialized = true;
+
+    /* 开机阶段主机可能已经先报过一次 Caps（USB 枚举比这里快），
+     * 那时 initialized 还是 false，黄灯没画上；这里补一次。 */
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+    if (caps_lock_on) {
+        set_status_led(STATUS_CAPSLOCK, CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR, 0, true);
+    }
+#endif
+
     LOG_INF("Finished initializing LED widget");
 }
 
