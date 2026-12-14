@@ -10,9 +10,10 @@
  *   1. 插 USB（充电 或 纯有线模式）:
  *        红灯 1Hz 闪 5 次（亮500ms/灭500ms，共 5 秒）→ 熄灭
  *   2. 红闪结束:
- *        熄灭并交还灯权，不做任何"满电/充满"提示
+ *        熄灭 → 调用 ws2812_resync_after_charger() 把灯权交回 widget，
+ *        由 widget 重铺常驻态（低电红 / 层色 / Caps 黄），不做任何"满电"提示
  *   3. 拔 USB:
- *        立即熄灭并交还
+ *        立即熄灭 → 同样 resync（此时按电池电量重新判断是否亮低电红）
  *   4. 电池供电:
  *        charger 不写灯。低电量（<=20%）红灯常亮由 rgbled_widget 负责。
  *
@@ -55,6 +56,8 @@ static const struct device *ext_power_dev;
 /* 与 rgbled_widget 共享的互斥锁与帧缓存失效接口 */
 extern struct k_mutex ws2812_mutex;
 extern void ws2812_invalidate_strip_cache(void);
+/* 灯权交还后由 widget 重铺常驻灯态（低电红 / 层色 / Caps 黄） */
+extern void ws2812_resync_after_charger(void);
 
 /* ---- 状态机 ---- */
 enum charger_state {
@@ -133,6 +136,8 @@ static void go_idle(void)
 	current_state = STATE_IDLE;
 	state_ticks = 0;
 	apply_color(0, 0, 0);
+	/* 交还灯权：把被压制期间该显示的常驻态（低电红 / 层色 / Caps 黄）重新铺回去 */
+	ws2812_resync_after_charger();
 }
 
 /**
@@ -230,7 +235,7 @@ static int unit60_charger_init(void)
 	/* 首次 500ms 后开始，之后每 100ms 一次 */
 	k_timer_start(&charger_timer, K_MSEC(500), K_MSEC(100));
 
-	LOG_INF("unit60 power indicator initialized (plug-in red 1Hz x5 only; full-charge green handled by unit60_full_charge.c)");
+	LOG_INF("unit60 power indicator initialized (plug-in red 1Hz x5 only, no green)");
 	return 0;
 }
 

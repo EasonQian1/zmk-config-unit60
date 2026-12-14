@@ -16,7 +16,6 @@
 #include <zmk/events/usb_conn_state_changed.h>
 #include <zmk/events/endpoint_changed.h>
 #include <zmk/events/layer_state_changed.h>
-#include <zmk/events/position_state_changed.h>
 #include <zmk/events/split_peripheral_status_changed.h>
 #include <zmk/events/activity_state_changed.h>
 #include <zmk/events/hid_indicators_changed.h>
@@ -168,6 +167,11 @@ static const uint8_t layer_color_idx[] = {
 
 // flag to indicate whether the initial boot up sequence is complete
 static bool initialized = false;
+
+// 记住 Caps 的真实状态：charger 交还灯权后要靠它把黄灯重新铺回去
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+static bool caps_lock_on = false;
+#endif
 
 // Track current activity state to suppress LED updates during idle/sleep
 static enum zmk_activity_state current_activity_state = ZMK_ACTIVITY_ACTIVE;
@@ -392,6 +396,11 @@ static int set_status_led(enum status_type status_type, uint8_t color_idx,
 }
 
 int ws2812_clear_status_led(enum status_type status_type) {
+    /* charger 正在闪插线提示时别插一脚写黑，否则红灯会被打出一个黑帧。
+     * 窗口结束后 charger 会调用 ws2812_resync_after_charger() 重铺状态。 */
+    if (unit60_charger_led_owned()) {
+        return 0;
+    }
     // Find LEDs with this status type and clear them
     for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
         if (led_states[i].status_type == status_type) {
@@ -562,8 +571,6 @@ static int indicate_battery_enhanced(void) {
     uint8_t color_idx = 0;
     struct animation_state pattern = {0};
     int ret = 0;
-    
-    bool is_full = (battery_level >= 99);
 
     // 电池供电时：显示电量状态（高/中电量颜色设为0=黑色不显示，仅低电量<20%显示红色）
     // battery_level == 0（电量计没数据）不点灯，直接让出灯位，不做任何提示
@@ -668,12 +675,15 @@ switch (profile_index) {
         } else {
             // 断开且未广播（未成功连接）：直接熄灭，不再闪灯。
             // 需要重新连接时要再切一次该通道（Fn+Q/W/E）触发重新广播/回连。
-            color_idx = 0;
-            pattern.type = ANIM_STATIC;
-            pattern.start_color = 0;
-            pattern.end_color = 0;
-            duration_ms = 0;
-            LOG_INF("BLE Profile %d disconnected, LED off", profile_index);
+            // 注意：这里必须“清除状态”而不是下发一个黑色 status，
+            // 否则 priority 会停在 2（蓝牙）且不超时、不归还，
+            // 会把 FN 层（priority 3）永久挡在门外，白灯再也出不来。
+            LOG_INF("BLE Profile %d disconnected, release LED", profile_index);
+            ws2812_clear_status_led(STATUS_CONNECTIVITY);
+#if SHOW_LAYER_COLORS
+            update_layer_color();
+#endif
+            return 0;
         }
 #endif
         break;
@@ -758,23 +768,48 @@ static int indicate_layer_enhanced(bool use_shared) {
 
 #else // !CONFIG_RGBLED_WIDGET_ANIMATIONS
 
-// Simplified versions without animations
+/*
+ * 无动画配置下的退化实现：只保留状态仲裁，不做任何闪烁/渐变。
+ * 电量逻辑与动画版保持一致（USB 供电让灯、0% 不亮、≤20% 红常亮、其余不占灯）。
+ */
 static int indicate_battery_enhanced(void) {
-    uint8_t battery_level = get_local_battery_level();
-    uint8_t color_idx = get_battery_color(battery_level);
-    return set_status_led(STATUS_BATTERY, color_idx, 0, true);
-}
+    if (unit60_charger_led_owned()) {
+        return 0;
+    }
+    if (zmk_usb_is_powered()) {
+        ws2812_clear_status_led(STATUS_BATTERY);
+        return 0;
+    }
 
-static int indicate_connectivity_enhanced(void) {
-    // Use existing connectivity logic to determine color
-    // This is a simplified version - full implementation would need refactoring
-    return set_status_led(STATUS_CONNECTIVITY, CONFIG_RGBLED_WIDGET_CONN_COLOR_CONNECTED, 0, true);
+    uint8_t battery_level = get_local_battery_level();
+    uint8_t color_idx = 0;
+
+    if (battery_level == 0) {
+        ws2812_clear_status_led(STATUS_BATTERY);
+        return 0;
+    }
+    if (battery_level <= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_CRITICAL) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CRITICAL;
+    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_HIGH) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
+    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
+    } else {
+        color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
+    }
+
+    if (color_idx == 0) {
+        ws2812_clear_status_led(STATUS_BATTERY);
+        return 0;
+    }
+
+    return set_status_led(STATUS_BATTERY, color_idx, 0, true);
 }
 
 static int indicate_layer_enhanced(bool use_shared) {
     uint8_t layer_index = zmk_keymap_highest_layer_active();
-    uint8_t color_idx = SHOW_LAYER_COLORS ? layer_color_idx[layer_index] : 
-                        CONFIG_RGBLED_WIDGET_LAYER_COLOR;
+    uint8_t color_idx = SHOW_LAYER_COLORS ? layer_color_idx[layer_index]
+                                          : CONFIG_RGBLED_WIDGET_LAYER_COLOR;
     uint32_t timeout_ms = use_shared ? CONFIG_RGBLED_WIDGET_SHARE_TIMEOUT_MS : 0;
     return set_status_led(STATUS_LAYER, color_idx, timeout_ms, !use_shared);
 }
@@ -1193,18 +1228,6 @@ static void led_timeout_handler(struct k_work *work) {
     schedule_led_update();
 }
 
-static void renew_shared_led_timeouts(void) {
-    uint32_t now = k_uptime_get_32();
-
-    for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-        struct led_state *state = &led_states[i];
-        if (state->is_shared && state->share_timeout_ms > 0) {
-            state->share_end_time = now + state->share_timeout_ms;
-        }
-    }
-    schedule_led_update();
-}
-
 int ws2812_set_status_led(enum status_type status_type, uint8_t color_idx, 
                          uint16_t duration_ms, bool persistent) {
     return set_status_led(status_type, color_idx, duration_ms, persistent);
@@ -1328,7 +1351,12 @@ static int led_battery_listener_cb(const zmk_event_t *eh) {
     // ===================================================================
 
 
-    if (is_usb_event || is_charging) {
+    /*
+     * USB 插拔、充电中、以及电池供电下的电量变化都要重新评估。
+     * 之前只在 USB 事件/充电时调用，导致放电过程中跨过 20% 阈值
+     * 不会亮红灯，只有开机或空闲唤醒时才补上。
+     */
+    if (is_usb_event || is_charging || bat_ev != NULL) {
         indicate_battery();
     }
 
@@ -1356,6 +1384,7 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
 
     // 提取大写锁定状态（通过按位与判断 Bit 1 是否为 1）
     bool caps_on = (ev->indicators & ZMK_LED_CAPSLOCK_BIT) != 0;
+    caps_lock_on = caps_on;
     
     uint8_t caps_led = CONFIG_RGBLED_WIDGET_CAPSLOCK_LED_INDEX;
     struct animation_state pattern = {0};
@@ -1460,6 +1489,19 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
             LOG_INF("Activity IDLE but charger owns LED, keep charging indication");
             break;
         }
+        // 低电红色常驻（priority 0）不随空闲熄灭：口径是“一直提醒到插线或关机”。
+        // 灯保持亮着，ext_power 也不能关，否则红灯跟着断电。
+        bool low_battery_latched = false;
+        for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
+            if (led_states[i].priority == PRIORITY_CRITICAL_BATTERY &&
+                led_states[i].current_color != 0) {
+                low_battery_latched = true;
+            }
+        }
+        if (low_battery_latched) {
+            LOG_INF("Activity IDLE but low battery warning is latched, keep LED on");
+            break;
+        }
         LOG_INF("Activity %s, turning off LEDs and ext_power",
                 ev->state == ZMK_ACTIVITY_IDLE ? "IDLE" : "SLEEP");
         if (led_timeout_work_ready) {
@@ -1495,20 +1537,6 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
 ZMK_LISTENER(led_activity_listener, led_activity_listener_cb);
 ZMK_SUBSCRIPTION(led_activity_listener, zmk_activity_state_changed);
 
-#if IS_ENABLED(CONFIG_RGBLED_WIDGET_WS2812)
-static int led_position_listener_cb(const zmk_event_t *eh) {
-    const struct zmk_position_state_changed *ev = as_zmk_position_state_changed(eh);
-    if (initialized && ev != NULL && ev->state &&
-        current_activity_state == ZMK_ACTIVITY_ACTIVE) {
-        renew_shared_led_timeouts();
-    }
-    return 0;
-}
-
-ZMK_LISTENER(led_position_listener, led_position_listener_cb);
-ZMK_SUBSCRIPTION(led_position_listener, zmk_position_state_changed);
-#endif
-
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 void indicate_layer(void) {
     // Enhanced layer indication with sharing support
@@ -1534,6 +1562,32 @@ ZMK_LISTENER(led_layer_listener, led_layer_listener_cb);
 ZMK_SUBSCRIPTION(led_layer_listener, zmk_layer_state_changed);
 #endif // SHOW_LAYER_CHANGE
 
+
+/*
+ * charger 的红闪窗口结束（或拔线）后由 unit60_charger.c 调用：
+ * 把被压制期间应有的状态重新铺一遍。
+ * 只重铺“持久态”（低电红 / 层色 / Caps 黄），不重播蓝牙那 5 秒蓝灯，
+ * 避免每插一次线就多闪一次蓝。
+ */
+void ws2812_resync_after_charger(void) {
+    if (!initialized) {
+        return;
+    }
+
+#if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
+    indicate_battery();
+#endif
+
+#if SHOW_LAYER_COLORS
+    update_layer_color();
+#endif
+
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+    if (caps_lock_on) {
+        set_status_led(STATUS_CAPSLOCK, CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR, 0, true);
+    }
+#endif
+}
 
 extern void led_process_thread(void *d0, void *d1, void *d2) {
     ARG_UNUSED(d0);

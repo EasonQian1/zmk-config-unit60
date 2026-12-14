@@ -296,6 +296,16 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-13 静态审查后的 6 处灯效缺陷修复（无实物推演）
+
+- **蓝牙断开分支不再钉死优先级**：原来断开且未广播时下发"黑色状态"（`duration=0`、persistent、priority 2），状态永不超时、永不归还，之后 FN 层（priority 3）永远被 `can_share_led()` 拒写，白灯彻底失效。改为 `ws2812_clear_status_led(STATUS_CONNECTIVITY)` 释放灯位并刷新层色
+- **放电过程也会亮低电红**：`led_battery_listener_cb` 原来只在 USB 事件或充电状态下评估电量，电池供电跨过 20% 阈值时不点灯。现在任何 `zmk_battery_state_changed` 都会重算
+- **空闲 60 秒不再清掉低电红**：`ACTIVITY_IDLE` 分支加了"低电锁存"例外——存在 priority 0 且颜色非黑的灯态时跳过清空，也跳过 `ext_power_disable()`，红灯一直亮到插线或电量回升
+- **5s / 20s 不再被按键续期**：删除 `renew_shared_led_timeouts()` 与 `zmk_position_state_changed` 订阅，蓝牙"连接常亮 5 秒 / 广播闪 20 秒"变成严格时长，打字不会把它们无限延长
+- **charger 交还灯权后自动找回 Caps / FN / 低电红**：新增 `ws2812_resync_after_charger()`，charger 的 `go_idle()`（红闪结束或拔线）调用它，按顺序重铺 电量 → 层色 → Caps 黄；同时缓存 `caps_lock_on`，插拔线不会把黄灯状态弄丢
+- **charger 窗口内禁止写黑**：`ws2812_clear_status_led()` 在 `unit60_charger_led_owned()` 为真时直接返回，避免红闪被 widget 打出一个黑帧
+- **无动画分支重写**：`!ANIMATIONS` 下的 `indicate_battery_enhanced()` 不再引用已删除的 `get_battery_color()`，语义与动画版一致（USB 供电让灯、0% 不亮、≤20% 红常亮）；删掉 `is_full` 等残留变量与 `position_state_changed.h` 头文件
+
 ### 2026-12-13 清理无用代码
 
 - **删掉 GPIO 三色灯后端**：`set_rgb_leds()`（GPIO 版）、`LED_GPIO_NODE_ID`、`led_dev`、`rgb_idx`、`led_current_color`、`<zephyr/drivers/led.h>` 全部移除；本板固定 WS2812，`CONFIG_RGBLED_WIDGET_WS2812` 的 `#else` 分支已被清空并整体去壳
@@ -351,7 +361,7 @@ zmk-eason60-rev_e/
 - Caps Lock 打开：黄灯常亮；关掉：灭
 - 电量掉到 **20% 以下**：红灯常亮不灭。这时候按 Caps、按 FN、来蓝牙事件，**灯都不会变**——低电优先，就是要一直提醒你去充电
 - 电量读数读不到时（没装电池）：**灯不亮**，也不报警
-- 60 秒没有任何按键：全灭，同时把灯的电断掉省电，按任意键恢复
+- 60 秒没有任何按键：全灭，同时把灯的电断掉省电，按任意键恢复。**唯一例外是低电红灯**：它亮着就不熄、也不断电，一直提醒到你插线
 
 **几种"看着奇怪但正常"的情况**
 
@@ -359,6 +369,7 @@ zmk-eason60-rev_e/
 - 充满电了灯也不亮 → 正常，满电提示已经删掉了
 - 低电红灯亮着，Caps 打开了也不变黄 → 正常，低电优先级最高
 - 按住 FN 的时候来了蓝牙事件 → 白灯被蓝灯顶掉 5 秒，蓝灯结束回到白（FN 还按着），松手灭
+- 插着线红闪的时候按 Caps 或 FN → 那 5 秒里灯只做红闪，闪完自动把该亮的（Caps 黄 / FN 白 / 低电红）补回来
 
 ### 2026-12-11 充满改为无提示，插线后按电量给 3 秒绿灯
 
