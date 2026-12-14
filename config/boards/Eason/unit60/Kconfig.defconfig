@@ -4,7 +4,7 @@
 if BOARD_UNIT60
 
 config ZMK_KEYBOARD_NAME
-	default "Flow 60%"
+	default "Flow 61"
 
 if USB
 
@@ -25,7 +25,7 @@ config BT_DIS_MANUF_NAME_STR
 	default "SMIT6Y WORKS"
 
 config BT_DIS_MODEL_NUMBER_STR
-	default "Flow 60%"
+	default "Flow 61"
 
 endif # BT
 

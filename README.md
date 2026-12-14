@@ -296,6 +296,12 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-14 键盘名改为 Flow 61
+
+- `ZMK_KEYBOARD_NAME` 由 `"Flow 60%"` 改为 `"Flow 61"`（USB product string / 系统里显示的设备名）
+- 蓝牙 DIS 的 `BT_DIS_MODEL_NUMBER_STR` 同步改为 `"Flow 61"`，避免 USB 与蓝牙两处名称不一致
+- 制造商 `SMIT6Y WORKS` 不变
+
 ### 2026-12-13 静态审查后的 6 处灯效缺陷修复（无实物推演）
 
 - **蓝牙断开分支不再钉死优先级**：原来断开且未广播时下发"黑色状态"（`duration=0`、persistent、priority 2），状态永不超时、永不归还，之后 FN 层（priority 3）永远被 `can_share_led()` 拒写，白灯彻底失效。改为 `ws2812_clear_status_led(STATUS_CONNECTIVITY)` 释放灯位并刷新层色
