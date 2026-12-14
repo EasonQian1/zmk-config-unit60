@@ -38,14 +38,4 @@ config ZMK_BLE
 config ZMK_USB
 	default y
 
-if ZMK_RGB_UNDERGLOW
-
-config ZMK_RGB_UNDERGLOW_HUE_START
-	default 0
-
-config ZMK_RGB_UNDERGLOW_EFF_START
-	default 0
-
-endif # ZMK_RGB_UNDERGLOW
-
 endif # BOARD_UNIT60

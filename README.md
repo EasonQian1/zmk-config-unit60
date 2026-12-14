@@ -296,6 +296,12 @@ zmk-eason60-rev_e/
 
 > 按时间倒序排列，最新修改在最上方。
 
+### 2026-12-14 关闭 underglow：这颗灯只做指示，不开放用户调色
+
+- `CONFIG_ZMK_RGB_UNDERGLOW=n`、`CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER=n`，overlay 里删掉 `chosen { zmk,underglow = &led_strip; }`
+- 移除 `unit60.zmk.yml` 的 `underglow` 特性声明、`Kconfig.defconfig` 里的 underglow 默认值、keymap 的 `<dt-bindings/zmk/rgb.h>`
+- 结果：全固件只有 `rgbled_widget` + `unit60_charger` 两处写这颗 WS2812，不存在第二套灯效线程，也没有任何键能改灯效
+
 ### 2026-12-14 唤醒不再重放 5 秒蓝灯
 
 - `ZMK_ACTIVITY_ACTIVE` 分支删掉 `indicate_connectivity()`：蓝牙 5s 常亮 / 20s 广播闪只由真实连接状态变化与切换通道触发

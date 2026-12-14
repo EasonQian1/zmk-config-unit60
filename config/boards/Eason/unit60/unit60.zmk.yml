@@ -5,7 +5,6 @@ type: board
 arch: arm
 features:
   - keys
-  - underglow
   - battery
   - studio
 outputs:

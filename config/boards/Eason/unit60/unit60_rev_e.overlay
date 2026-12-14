@@ -23,7 +23,9 @@
     chosen {
         zmk,kscan = &kscan0;
         zmk,physical-layout = &layout_0;
-        zmk,underglow = &led_strip;
+        /* 不注册 zmk,underglow：这颗 WS2812 只做状态指示，
+         * 由 rgbled_widget + unit60_charger 独占驱动，不向用户开放灯效调节。
+         */
         zmk,battery = &fuelgauge;
         zmk,studio-rpc-uart = &cdc_acm_uart;
     };
