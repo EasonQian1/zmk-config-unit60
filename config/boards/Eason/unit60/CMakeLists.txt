@@ -4,8 +4,7 @@
 # BQ24075 充电状态检测（CHG → P1.13）
 zephyr_library_sources(unit60_charger.c)
 
-# 本地 rgbled_widget（基于 hitsmaxft fork，已修复 ZMK main API 兼容）
-# 修复内容：zmk_endpoint_get_selected() -> zmk_endpoints_selected()（返回指针）
+# 本地 rgbled_widget（基于 hitsmaxft fork，已适配 ZMK main 的 endpoint API）
 zephyr_library_sources(rgbled_widget/src/widget.c)
 zephyr_library_include_directories(rgbled_widget/include)
 # ZMK app include path（板卡级编译需要手动添加，否则找不到 zmk/battery.h 等头文件）

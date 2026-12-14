@@ -408,6 +408,26 @@ static void drop_stale_caps_state(void) {
 #define drop_stale_caps_state() ((void)0)
 #endif
 
+/*
+ * 电池状态让出灯位后，把本该显示的层色 / Caps 黄补回来。
+ * 低电红是优先级 0，压着期间层色和 Caps 都进不来；红一灭如果不补，
+ * 灯会一直黑到下次按 Caps 或切层为止。
+ */
+static void restore_local_status(void) {
+    /* 60 秒空闲期间别补灯，否则电池周期上报会把这颗灯重新点亮且没人再关 */
+    if (current_activity_state != ZMK_ACTIVITY_ACTIVE) {
+        return;
+    }
+#if SHOW_LAYER_COLORS
+    update_layer_color();
+#endif
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+    if (caps_lock_on) {
+        set_status_led(STATUS_CAPSLOCK, CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR, 0, true);
+    }
+#endif
+}
+
 int ws2812_clear_status_led(enum status_type status_type) {
     /* charger 正在闪插线提示时别插一脚写黑，否则红灯会被打出一个黑帧。
      * 窗口结束后 charger 会调用 ws2812_resync_after_charger() 重铺状态。 */
@@ -576,6 +596,7 @@ static int indicate_battery_enhanced(void) {
     //   - 充满之后没有任何提示，这里只清掉自己占的电池状态，把灯让出去
     if (zmk_usb_is_powered()) {
         ws2812_clear_status_led(STATUS_BATTERY);
+        restore_local_status();
         return 0;
     }
 
@@ -588,6 +609,7 @@ static int indicate_battery_enhanced(void) {
     // battery_level == 0（电量计没数据）不点灯，直接让出灯位，不做任何提示
     if (battery_level == 0) {
         ws2812_clear_status_led(STATUS_BATTERY);
+        restore_local_status();
         return 0;
     }
 
@@ -615,6 +637,7 @@ static int indicate_battery_enhanced(void) {
      * 这里改为：黑色直接释放，有颜色则常亮（duration=0 且 persistent）。 */
     if (color_idx == 0) {
         ws2812_clear_status_led(STATUS_BATTERY);
+        restore_local_status();
         return 0;
     }
 
@@ -810,6 +833,7 @@ static int indicate_battery_enhanced(void) {
 
     if (battery_level == 0) {
         ws2812_clear_status_led(STATUS_BATTERY);
+        restore_local_status();
         return 0;
     }
     if (battery_level <= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_CRITICAL) {
@@ -824,6 +848,7 @@ static int indicate_battery_enhanced(void) {
 
     if (color_idx == 0) {
         ws2812_clear_status_led(STATUS_BATTERY);
+        restore_local_status();
         return 0;
     }
 
@@ -870,6 +895,13 @@ static bool ws2812_strip_can_power_off_locked(void) {
 
 static void ext_power_off_handler(struct k_work *work) {
     ARG_UNUSED(work);
+
+    /* 充电红闪窗口内灯带归 charger：此时 widget 这边的 led_colors 可能是黑的，
+     * 照常断电会把正在闪的红灯直接掐掉。推迟到窗口结束再判断。 */
+    if (unit60_charger_led_owned()) {
+        k_work_reschedule(&ext_power_off_work, K_MSEC(1000));
+        return;
+    }
 
     k_mutex_lock(&ws2812_mutex, K_FOREVER);
     if (ext_power_dev && ext_power_is_on && ws2812_strip_can_power_off_locked()) {
@@ -1015,6 +1047,12 @@ int ws2812_clear_led(uint8_t led_index) {
 }
 
 static int ws2812_update_strip_locked(void) {
+    /* 充电提示窗口内这条灯带归 charger 直接写，widget 一律不碰，
+     * 避免共享状态到期回填时把红灯打成黑帧。窗口结束后 charger 会 resync。 */
+    if (unit60_charger_led_owned()) {
+        return 0;
+    }
+
     bool power_is_on = true;
     if (ext_power_dev) {
         int power_state = ext_power_get(ext_power_dev);
@@ -1096,8 +1134,6 @@ static bool can_share_led(uint8_t led_index, uint8_t new_priority) {
     }
     
 
-    // FIXME can not update same status since their priority is equals
-
     // Higher priority can override lower priority
     if (new_priority <= state->priority) {
         return true;
@@ -1166,6 +1202,7 @@ static void return_shared_led(uint8_t led_index) {
         ws2812_set_led(led_index, state->base_color);
         state->is_shared = false;
         state->priority = PRIORITY_AMBIENT;
+        state->status_type = STATUS_CUSTOM;
         state->share_end_time = 0;
         state->share_timeout_ms = 0;
         

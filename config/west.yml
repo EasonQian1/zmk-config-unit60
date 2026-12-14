@@ -7,9 +7,7 @@ manifest:
       remote: zmkfirmware
       revision: main
       import: app/west.yml
-    # Note: zmk-rgbled-widget has been localized to config/boards/Eason/unit60/rgbled_widget/
-    # Reason: hitsmaxft main branch uses deprecated zmk_endpoint_get_selected() API,
-    # which is incompatible with latest ZMK main (renamed to zmk_endpoints_selected()).
-    # Local copy has been fixed for API compatibility.
+    # rgbled_widget 已本地化到 config/boards/Eason/unit60/rgbled_widget/，
+    # 按 ZMK main 的 API 改过，不再拉外部模块
   self:
     path: config

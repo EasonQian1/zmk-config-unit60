@@ -249,9 +249,9 @@ zmk-eason60-rev_e/
 
 基于 [hitsmaxft/zmk-rgbled-widget](https://github.com/hitsmaxft/zmk-rgbled-widget) fork（支持 WS2812），已本地化到 `config/boards/Eason/unit60/rgbled_widget/`：
 
-**修复内容：**
-- `zmk_endpoint_get_selected()` → `zmk_endpoints_selected()`（2 处，ZMK main 已改名，新 API 返回指针）
-- 移除 west.yml 外部模块引用，改为本地编译，避免 API 不兼容导致蓝牙指示失效
+**改动：**
+- 端点查询统一用 `zmk_endpoint_get_selected()`（返回结构体），不再依赖外部模块版本的旧写法
+- 移除 west.yml 外部模块引用，改为本地编译，避免上游改 API 把蓝牙指示带崩
 
 **功能：**
 - 支持 WS2812 SPI 驱动（单颗 LED，所有状态共享索引 0）

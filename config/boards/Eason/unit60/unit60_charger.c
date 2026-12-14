@@ -79,6 +79,12 @@ static uint8_t last_r, last_g, last_b;
 #define BLINK_HALF_TICKS       5    /* 500ms 亮 / 500ms 灭 */
 #define EXT_POWER_SETTLE_MS    10   /* 上电后等待 WS2812 稳定 */
 
+/* 红灯亮度跟 widget 走同一个系数，避免插线提示比低电红亮一档 */
+#ifndef CONFIG_RGBLED_WIDGET_BRIGHTNESS
+#define CONFIG_RGBLED_WIDGET_BRIGHTNESS 128
+#endif
+#define CHARGER_RED            CONFIG_RGBLED_WIDGET_BRIGHTNESS
+
 /**
  * 确保 WS2812 供电打开。
  *
@@ -177,7 +183,7 @@ static void charger_work_handler(struct k_work *work)
 	switch (current_state) {
 	case STATE_PLUGIN_BLINK:
 		if ((state_ticks % (BLINK_HALF_TICKS * 2)) < BLINK_HALF_TICKS) {
-			r = 255; /* 红 */
+			r = CHARGER_RED; /* 红 */
 		}
 		state_ticks++;
 		if (state_ticks >= DURATION_PLUGIN_TICKS) {
