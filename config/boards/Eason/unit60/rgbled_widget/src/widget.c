@@ -1489,19 +1489,8 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
             LOG_INF("Activity IDLE but charger owns LED, keep charging indication");
             break;
         }
-        // 低电红色常驻（priority 0）不随空闲熄灭：口径是“一直提醒到插线或关机”。
-        // 灯保持亮着，ext_power 也不能关，否则红灯跟着断电。
-        bool low_battery_latched = false;
-        for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-            if (led_states[i].priority == PRIORITY_CRITICAL_BATTERY &&
-                led_states[i].current_color != 0) {
-                low_battery_latched = true;
-            }
-        }
-        if (low_battery_latched) {
-            LOG_INF("Activity IDLE but low battery warning is latched, keep LED on");
-            break;
-        }
+        // 60s 无操作统一灭灯：低电红也不例外，避免红灯长期点亮耗电/晃眼。
+        // 按任意键恢复活动后，battery listener 会重新把低电红铺回来。
         LOG_INF("Activity %s, turning off LEDs and ext_power",
                 ev->state == ZMK_ACTIVITY_IDLE ? "IDLE" : "SLEEP");
         if (led_timeout_work_ready) {
