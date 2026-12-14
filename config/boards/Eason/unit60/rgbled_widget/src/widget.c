@@ -655,8 +655,8 @@ static int indicate_connectivity_ws2812(void) {
         LOG_INF("Enhanced USB connection indication");
 #else
         /* 不提示 USB：直接释放灯位并恢复层色。
-         * 否则会下发一个黑色 conn 状态、以 priority 2 占用 2.5 秒，
-         * 这期间 FN 层（priority 3）被拒写，白灯出不来。 */
+         * 否则会下发一个黑色 conn 状态、以 PRIORITY_CONNECTION_CHANGE 占用 2.5 秒，
+         * 这期间 FN 层（PRIORITY_LAYER_CHANGE）被拒写，白灯出不来。 */
         ws2812_clear_status_led(STATUS_CONNECTIVITY);
 #if SHOW_LAYER_COLORS
         update_layer_color();
