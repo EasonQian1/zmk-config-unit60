@@ -81,8 +81,8 @@ void update_layer_color(void);
 // Enhanced priority system
 enum status_priority {
     PRIORITY_CRITICAL_BATTERY = 0,  // Highest - never shareable
-    PRIORITY_CAPSLOCK = 1,          // High - can interrupt sharing
-    PRIORITY_CONNECTION_CHANGE = 2, // High - can interrupt sharing
+    PRIORITY_CONNECTION_CHANGE = 1, // 蓝牙必须在 Caps 之上：没连上主机时 Caps 状态本身就是过期的
+    PRIORITY_CAPSLOCK = 2,          // High - Caps 依赖主机 HID 上报，只能压在层色之上
     PRIORITY_LAYER_CHANGE = 3,      // Medium - can use shared LEDs
     PRIORITY_MANUAL_TRIGGER = 4,    // Normal
     PRIORITY_AMBIENT = 5            // Lowest - always shareable
@@ -395,6 +395,19 @@ static int set_status_led(enum status_type status_type, uint8_t color_idx,
     return -EBUSY;
 }
 
+/*
+ * 链路断开/广播中时主机不在，Caps 状态已经失效，但黄灯可能还留在灯上
+ * （优先级不低，会把蓝牙重连指示挡在后面）。这里主动丢掉这份过期状态。
+ */
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+static void drop_stale_caps_state(void) {
+    caps_lock_on = false;
+    ws2812_clear_status_led(STATUS_CAPSLOCK);
+}
+#else
+#define drop_stale_caps_state() ((void)0)
+#endif
+
 int ws2812_clear_status_led(enum status_type status_type) {
     /* charger 正在闪插线提示时别插一脚写黑，否则红灯会被打出一个黑帧。
      * 窗口结束后 charger 会调用 ws2812_resync_after_charger() 重铺状态。 */
@@ -673,6 +686,8 @@ switch (profile_index) {
             duration_ms = CONFIG_RGBLED_WIDGET_CONN_CONNECTED_DURATION_MS; 
             LOG_INF("BLE Profile %d connected, color %s", profile_index, color_names[color_idx]);
         } else if (zmk_ble_active_profile_is_open()) {
+            // 主机不在，Caps 黄灯是上一段链路的残留，先丢掉再闪广播蓝
+            drop_stale_caps_state();
             // 配对/广播中：蓝色 1Hz 闪烁（亮 500ms / 灭 500ms）
             pattern.type = ANIM_BLINK;
             pattern.period_ms = 1000;
@@ -684,9 +699,10 @@ switch (profile_index) {
             // 断开且未广播（未成功连接）：直接熄灭，不再闪灯。
             // 需要重新连接时要再切一次该通道（Fn+Q/W/E）触发重新广播/回连。
             // 注意：这里必须“清除状态”而不是下发一个黑色 status，
-            // 否则 priority 会停在 2（蓝牙）且不超时、不归还，
+            // 否则 priority 会停在 1（蓝牙）且不超时、不归还，
             // 会把 FN 层（priority 3）永久挡在门外，白灯再也出不来。
             LOG_INF("BLE Profile %d disconnected, release LED", profile_index);
+            drop_stale_caps_state();
             ws2812_clear_status_led(STATUS_CONNECTIVITY);
 #if SHOW_LAYER_COLORS
             update_layer_color();
@@ -1164,6 +1180,13 @@ static void return_shared_led(uint8_t led_index) {
 #if SHOW_LAYER_COLORS
         update_layer_color();
 #endif
+        /* 蓝牙蓝灯到期归还时，如果 Caps 还开着，黄灯要重新压回层色之上
+         * （层色优先级 3 低于 Caps 2，必须显式补一次，否则会变成层色/黑）。 */
+#if IS_ENABLED(CONFIG_RGBLED_WIDGET_SHOW_CAPSLOCK)
+        if (caps_lock_on) {
+            set_status_led(STATUS_CAPSLOCK, CONFIG_RGBLED_WIDGET_CAPSLOCK_COLOR, 0, true);
+        }
+#endif
     }
     schedule_led_update();
 }
@@ -1393,6 +1416,11 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
     // 提取大写锁定状态（通过按位与判断 Bit 1 是否为 1）
     bool caps_on = (ev->indicators & ZMK_LED_CAPSLOCK_BIT) != 0;
     caps_lock_on = caps_on;
+
+    /* 蓝牙提示（连接 5s 蓝常亮 / 广播 20s 蓝闪）期间用户按了 Caps：
+     * 立刻取消蓝牙占位，不要等它超时——否则按键没反馈。
+     * 取消后按 Caps 真实状态走：开=黄灯，关=不亮（回层色，Base 层是黑）。 */
+    ws2812_clear_status_led(STATUS_CONNECTIVITY);
     
     uint8_t caps_led = CONFIG_RGBLED_WIDGET_CAPSLOCK_LED_INDEX;
     struct animation_state pattern = {0};
