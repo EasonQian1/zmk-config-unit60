@@ -1304,6 +1304,10 @@ static void indicate_connectivity_internal(void) {
 
 static int led_output_listener_cb(const zmk_event_t *eh) {
     if (initialized && current_activity_state == ZMK_ACTIVITY_ACTIVE) {
+        /* 切换通道 = 换了主机，上一台主机的 Caps 状态对这台无效。
+         * 不在这里清的话，蓝灯提示结束后会把旧主机的黄灯铺回来，看起来像
+         * 新主机的 Caps 开着。清掉后等新主机自己下发 LED 状态再亮。 */
+        drop_stale_caps_state();
         indicate_connectivity();
     }
     return 0;
@@ -1404,10 +1408,6 @@ ZMK_SUBSCRIPTION(led_battery_listener, zmk_usb_conn_state_changed);
 #if !IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 // ==================== Caps Lock Listener ====================
 static int led_capslock_listener_cb(const zmk_event_t *eh) {
-    if (!initialized || current_activity_state != ZMK_ACTIVITY_ACTIVE) {
-        return 0;
-    }
-
     struct zmk_hid_indicators_changed *ev = as_zmk_hid_indicators_changed(eh);
     if (ev == NULL) {
         return 0;
@@ -1415,7 +1415,13 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
 
     // 提取大写锁定状态（通过按位与判断 Bit 1 是否为 1）
     bool caps_on = (ev->indicators & ZMK_LED_CAPSLOCK_BIT) != 0;
+    /* 先记状态，再决定要不要点灯：空闲期间 Caps 事件（例如用 Caps 唤醒）
+     * 必须把状态记下来，否则唤醒时按 caps_lock_on 补黄灯会读到旧值。 */
     caps_lock_on = caps_on;
+
+    if (!initialized || current_activity_state != ZMK_ACTIVITY_ACTIVE) {
+        return 0; // 空闲/未初始化：只记录状态，不碰灯
+    }
 
     /* 蓝牙提示（连接 5s 蓝常亮 / 广播 20s 蓝闪）期间按 Caps：灯不动。
      * 这里只更新 caps_lock_on，不去抢灯——蓝灯优先级更高，set_status_led 会被
@@ -1517,7 +1523,8 @@ static int led_activity_listener_cb(const zmk_event_t *eh) {
          * - 低电红：indicate_battery() 内部自己判断，>20% 或 USB 供电时什么都不画
          * - 层色：只在唤醒这一刻确实有非 Base 层被按住时才铺（例如就是按 FN 唤醒的）；
          *   正常的层切换由 zmk_layer_state_changed 监听器负责，不在这里抢先画
-         * - Caps 黄：不在唤醒时补，必须由用户按 Caps 触发（避免"没动作灯自己亮"）
+         * - Caps 黄：只在进入空闲前 Caps 本来就是打开态时补回；关着就什么都不做，
+         *   保证"没有指令，唤醒不点灯"
          * - 蓝牙蓝：本来就不在唤醒时重放
          */
 #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
