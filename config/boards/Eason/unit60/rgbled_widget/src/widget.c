@@ -1651,7 +1651,11 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
     k_work_init_delayable(&led_timeout_work, led_timeout_handler);
     led_timeout_work_ready = true;
 #endif
-    ext_power_dev = device_get_binding("EXT_POWER");
+    ext_power_dev = DEVICE_DT_GET_OR_NULL(DT_COMPAT_GET_ANY_STATUS_OKAY(zmk_ext_power_generic));
+    if (ext_power_dev && !device_is_ready(ext_power_dev)) {
+        LOG_ERR("EXT_POWER device not ready");
+        ext_power_dev = NULL;
+    }
     if (ext_power_dev) {
         k_work_init_delayable(&ext_power_off_work, ext_power_off_handler);
         int power_state = ext_power_get(ext_power_dev);
