@@ -559,8 +559,7 @@ static int indicate_battery_enhanced(void) {
         return 0;
     }
     // USB 供电时：
-    //   - 插线红灯 1Hz x5、以及"检测不到电池 / >=90%"的 3 秒绿灯
-    //     全部由 unit60_charger.c 负责
+    //   - 插线红灯 1Hz x5 由 unit60_charger.c 负责
     //   - 充满之后没有任何提示，这里只清掉自己占的电池状态，把灯让出去
     if (zmk_usb_is_powered()) {
         ws2812_clear_status_led(STATUS_BATTERY);
@@ -587,13 +586,13 @@ static int indicate_battery_enhanced(void) {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
         pattern.type = ANIM_STATIC;
         pattern.start_color = color_idx;
-    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
+    } else if (battery_level > CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
         pattern.type = ANIM_STATIC;
         pattern.start_color = color_idx;
     } else {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
-        pattern.type = ANIM_STATIC; /* 电量 <= 20%：红灯常亮不灭 */
+        pattern.type = ANIM_STATIC; /* 电量 <= 20%：红灯常亮不灭（20% 本身也算低电） */
         pattern.start_color = color_idx;
     }
     LOG_INF("Enhanced battery indication: level %d%%, color %s", battery_level, color_names[color_idx]);
@@ -641,6 +640,15 @@ static int indicate_connectivity_ws2812(void) {
 #if IS_ENABLED(CONFIG_RGBLED_WIDGET_CONN_SHOW_USB)
         color_idx = CONFIG_RGBLED_WIDGET_CONN_COLOR_USB;
         LOG_INF("Enhanced USB connection indication");
+#else
+        /* 不提示 USB：直接释放灯位并恢复层色。
+         * 否则会下发一个黑色 conn 状态、以 priority 2 占用 2.5 秒，
+         * 这期间 FN 层（priority 3）被拒写，白灯出不来。 */
+        ws2812_clear_status_led(STATUS_CONNECTIVITY);
+#if SHOW_LAYER_COLORS
+        update_layer_color();
+#endif
+        return 0;
 #endif
         break;
     default: // ZMK_TRANSPORT_BLE
@@ -792,7 +800,7 @@ static int indicate_battery_enhanced(void) {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_CRITICAL;
     } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_HIGH) {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_HIGH;
-    } else if (battery_level >= CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
+    } else if (battery_level > CONFIG_RGBLED_WIDGET_BATTERY_LEVEL_LOW) {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_MEDIUM;
     } else {
         color_idx = CONFIG_RGBLED_WIDGET_BATTERY_COLOR_LOW;
@@ -1413,10 +1421,13 @@ static int led_capslock_listener_cb(const zmk_event_t *eh) {
         
         // 只有当前 LED 真的是由 CapsLock 控制时，才把底面重新铺一遍
         if (was_showing_caps) {
-            pattern.type = ANIM_STATIC;
-            pattern.start_color = led_layer_color;
-            set_led_pattern(caps_led, &pattern);
-            
+            /* charger 正在红闪时不能直接写 SPI，否则会把红灯打成黄色 */
+            if (!unit60_charger_led_owned()) {
+                pattern.type = ANIM_STATIC;
+                pattern.start_color = led_layer_color;
+                set_led_pattern(caps_led, &pattern);
+            }
+
             // 【新增找回逻辑】：大写关闭后，如果依然插着数据线，主动唤醒充电指示灯
   #if IS_ENABLED(CONFIG_ZMK_BATTERY_REPORTING)
             if (zmk_usb_is_powered() && zmk_battery_state_of_charge() < 99) {
