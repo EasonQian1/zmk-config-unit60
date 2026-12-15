@@ -152,7 +152,9 @@ static void go_idle(void)
  */
 bool unit60_charger_led_owned(void)
 {
-	return prev_usb_powered && current_state != STATE_IDLE;
+	/* 只看状态机：检测到插入的那一拍 prev_usb_powered 还是 false，
+	 * 用 prev_usb_powered 参与判断会在这一拍漏掉独占，widget 可能插进来写一帧黑的 */
+	return current_state != STATE_IDLE;
 }
 
 static void charger_work_handler(struct k_work *work)
