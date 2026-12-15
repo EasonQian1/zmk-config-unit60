@@ -884,7 +884,7 @@ static bool ws2812_strip_can_power_off_locked(void) {
     }
 
     for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-        if (led_states[i].anim.type != ANIM_STATIC || led_states[i].share_end_time > 0) {
+        if (led_states[i].anim.type != ANIM_STATIC || led_states[i].is_shared) {
             return false;
         }
     }
@@ -1233,8 +1233,10 @@ static void check_shared_led_timeouts(void) {
     for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
         struct led_state *state = &led_states[i];
         
-        if (state->is_shared && state->share_end_time > 0 && 
-            current_time >= state->share_end_time) {
+        /* 用有符号差值判到期：k_uptime_get_32() 约 49 天绕回，
+         * 直接比较大小会在绕回那一刻把未到期的共享态当成已到期。 */
+        if (state->is_shared &&
+            (int32_t)(current_time - state->share_end_time) >= 0) {
             LOG_DBG("Shared LED %d timed out; restoring base color", i);
             return_shared_led(i);
         }
@@ -1257,7 +1259,7 @@ static void schedule_led_update(void) {
             nearest_delay_ms = CONFIG_RGBLED_WIDGET_ANIMATION_TICK_MS;
         }
 
-        if (state->is_shared && state->share_end_time > 0) {
+        if (state->is_shared) {
             int32_t delay_ms = (int32_t)(state->share_end_time - now);
             if (delay_ms < nearest_delay_ms) {
                 nearest_delay_ms = delay_ms;
@@ -1672,7 +1674,7 @@ extern void led_process_thread(void *d0, void *d1, void *d2) {
         bool has_lit_led = false; // 记录是否有灯亮着
 
         for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
-            if (led_states[i].anim.type != ANIM_STATIC || led_states[i].share_end_time > 0) {
+            if (led_states[i].anim.type != ANIM_STATIC || led_states[i].is_shared) {
                 is_active = true;
             }
             if (led_states[i].current_color != 0) {
