@@ -34,8 +34,12 @@ CONFIG_I2C=y
 CONFIG_I2C_NRFX=y
 
 # Enable battery monitoring (ZMK)
-CONFIG_ZMK_BATTERY=y
+CONFIG_ZMK_BATTERY_REPORTING=y
 CONFIG_ZMK_MAX17048=y
+
+# HID 指示灯上报：Caps 状态只能靠主机下发 LED report 得知，
+# 不显式打开的话 hid_indicators 的事件源不会被编译，黄灯逻辑等于空转
+CONFIG_ZMK_HID_INDICATORS=y
 
 # External RTC
 CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=n
