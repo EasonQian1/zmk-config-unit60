@@ -429,11 +429,10 @@ static void restore_local_status(void) {
 }
 
 int ws2812_clear_status_led(enum status_type status_type) {
-    /* charger 正在闪插线提示时别插一脚写黑，否则红灯会被打出一个黑帧。
-     * 窗口结束后 charger 会调用 ws2812_resync_after_charger() 重铺状态。 */
-    if (unit60_charger_led_owned()) {
-        return 0;
-    }
+    /* 不能在这里整段早退：charger 红闪窗口内也要把状态表清掉，否则
+     * status_type/priority 会留在旧值（例如 Caps 的 priority 2），红闪结束后
+     * resync 补层色（priority 3）被这条残留挡住，FN 白灯再也不出来。
+     * 黑帧本身由 ws2812_update_strip_locked() 顶部的 charger 守卫挡住。 */
     // Find LEDs with this status type and clear them
     for (int i = 0; i < CONFIG_RGBLED_WIDGET_LED_COUNT; i++) {
         if (led_states[i].status_type == status_type) {
