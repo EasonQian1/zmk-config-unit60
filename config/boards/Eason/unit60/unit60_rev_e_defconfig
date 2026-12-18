@@ -83,9 +83,17 @@ CONFIG_BT_CTLR_TX_PWR_PLUS_8=y
 # 3 个蓝牙通道 (Flow 61_BT1/BT2/BT3)，对应 Fn+Q/W/E
 CONFIG_BT_MAX_CONN=3
 CONFIG_BT_MAX_PAIRED=3
+# 三个绑定槽满了以后，新设备配对直接失败（默认不挤旧绑定），表现就是"这台能连、
+# 换台怎么都连不上"。打开后按最旧淘汰，保证任何时候都能配上一台新的
+CONFIG_BT_KEYS_OVERWRITE_OLDEST=y
 
 # 修复Windows电池通知GATT报错
 CONFIG_BT_GATT_ENFORCE_SUBSCRIPTION=n
+
+# 主机端删了设备、键盘这头还留着旧绑定时，允许同一地址重新配对并覆盖旧密钥。
+# ZMK 的配对门在 CONFIG_BT_SMP_ALLOW_UNAUTH_OVERWRITE 打开时才会放行这种重复配对，
+# 关着的话只能先在键盘上清绑定，主机忘设备这一步永远配不上
+CONFIG_BT_SMP_ALLOW_UNAUTH_OVERWRITE=y
 
 # kscan轮询，降低矩阵扫描噪声
 CONFIG_ZMK_KSCAN_MATRIX_POLLING=y
